@@ -7,11 +7,23 @@ from mocap.pear_runtime import identity,base_identity,configuration
 from installer.pear_adapters import adapt
 from tools.session_lock import app_lock
 
+def _runtime_python():
+    return ROOT / ('runtime/python.exe' if os.name == 'nt' else 'runtime/bin/python')
+
+def _subproc_env():
+    env = os.environ.copy()
+    if os.name != 'nt' and Path('/dev/dxg').exists() and Path('/usr/lib/wsl/lib').is_dir():
+        parts = [p for p in env.get('LD_LIBRARY_PATH', '').split(':') if p]
+        if '/usr/lib/wsl/lib' not in parts:
+            env['LD_LIBRARY_PATH'] = ':'.join(['/usr/lib/wsl/lib', *parts])
+    return env
+
 def prepare(cache=None,align=True):
     """Called under the installer lock, after committing the shared base."""
     from tools.support_components import download
     lock=json.loads((ROOT/'installer/pear-sources.json').read_text(encoding='utf-8'))
-    if not (ROOT/'runtime/python.exe').is_file():raise RuntimeError('Run install.cmd first.')
+    rt_py=_runtime_python()
+    if not rt_py.is_file():raise RuntimeError('Run install.cmd first.' if os.name == 'nt' else 'Run ./install_linux.sh first.')
     try:current=configuration()
     except (OSError,ValueError,KeyError,TypeError):current=None
     if current is not None:
@@ -51,8 +63,8 @@ def prepare(cache=None,align=True):
             adapter_sha256=sha256(ROOT/'installer/pear_adapters.py'),
             changes='Windows live-inference imports; shared runtime and pure-Python geometry constructor helpers. Original licenses retained.'))
         print('Verifying PEAR shared-runtime imports and CUDA kernels...',flush=True)
-        code='import sys; sys.path[:0]='+repr([str(ROOT),str(folder/'packages'),str(folder/'engine')])+'; from mocap.runtime_registry import activate; activate('+repr(str(ROOT))+', "shared"); import torch, numpy, scipy, timm, cv2, roma; from pytorch3d.transforms import axis_angle_to_matrix; from torchvision.ops import nms; assert torch.cuda.is_available(), \"Compatible NVIDIA GPU required\"; x=torch.zeros((1,3),device=\"cuda\"); assert axis_angle_to_matrix(x).isfinite().all(); assert nms(torch.tensor([[0.,0.,1.,1.]],device=\"cuda\"),torch.ones(1,device=\"cuda\"),.5).numel()==1; print(\"PEAR CUDA verification passed\")'
-        subprocess.run([str(ROOT/'runtime/python.exe'),'-I','-X','utf8','-B','-c',code],check=True,timeout=180)
+        code='import sys; sys.path[:0]='+repr([str(ROOT),str(folder/'packages'),str(folder/'engine')])+'; from mocap.runtime_registry import activate; activate('+repr(str(ROOT))+', "shared"); import torch, numpy, scipy, timm, cv2, roma; from pytorch3d.transforms import axis_angle_to_matrix; from torchvision.ops import nms; assert torch.cuda.is_available(), "Compatible NVIDIA GPU required"; x=torch.zeros((1,3),device="cuda"); assert axis_angle_to_matrix(x).isfinite().all(); assert nms(torch.tensor([[0.,0.,1.,1.]],device="cuda"),torch.ones(1,device="cuda"),.5).numel()==1; print("PEAR CUDA verification passed")'
+        subprocess.run([str(rt_py),'-I','-X','utf8','-B','-c',code],env=_subproc_env(),check=True,timeout=180)
         files={p.relative_to(folder).as_posix():[p.stat().st_size,p.stat().st_mtime_ns] for p in folder.rglob('*') if p.is_file() and '__pycache__' not in p.parts and p.suffix not in ('.pyc','.pyo')}
         atomic_json(ROOT/'.setup/pear-runtime.json',dict(version=2,identity=identity(),base_identity=base,folder=folder.relative_to(ROOT).as_posix(),files=files))
         print('PEAR support ready. Existing runtime packages, models and projects were not changed.',flush=True)

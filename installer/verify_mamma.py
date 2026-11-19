@@ -5,16 +5,23 @@ import base64
 import hashlib
 import importlib.metadata as metadata
 import json
+import os
 import sys
+
+SKIP_POSIX_PACKAGES = {'win32-setctime', 'win32_setctime', 'pywin32', 'pywinpty'}
 
 
 def verify(lock):
     if tuple(map(int,lock['python'].split('.')))!=sys.version_info[:3]:raise RuntimeError('MAMMA Python version mismatch.')
-    for p in lock['packages']:
+    active_packages = [p for p in lock['packages'] if not (os.name != 'nt' and p['name'] in SKIP_POSIX_PACKAGES)]
+    for p in active_packages:
         if metadata.version(p['name'])!=p['version']:raise RuntimeError('MAMMA dependency mismatch: '+p['name'])
     import torch,numpy,scipy,smplx,timm,torchvision,open_clip,cv2,sam2
     from sam2 import _C
     from pytorch_sdf import BVH,solid_angles_cuda
+    exe_dir = Path(sys.executable).parent
+    engine_dir = exe_dir / 'engine' if (exe_dir / 'engine').is_dir() else exe_dir.parent / 'engine'
+    if not engine_dir.is_dir():raise RuntimeError('MAMMA engine folder is missing.')
     if not torch.cuda.is_available():raise RuntimeError('MAMMA requires an NVIDIA CUDA GPU.')
     torch.set_num_threads(4);torch.manual_seed(17)
     # Windows long/int64 and native-build mistakes must fail here, not on a video.
@@ -35,7 +42,7 @@ def verify(lock):
     labels,areas=get_connected_components(mask)
     if int(areas[0,0,2,2])!=4:raise RuntimeError('SAM 2 CUDA components validation failed.')
     checked=0
-    for name in [p['name'] for p in lock['packages']]+['SAM-2','pytorch_sdf']:
+    for name in [p['name'] for p in active_packages]+['SAM-2','pytorch_sdf']:
         distribution=metadata.distribution(name)
         for entry in distribution.files or []:
             if not entry.hash or entry.hash.mode!='sha256' or Path(entry).suffix.lower() in ('.pyc','.pyo','.lib','.exp','.pdb','.obj','.o','.a','.ilk'):continue

@@ -50,6 +50,13 @@ def prepared_lock(work):
 
 def find_uv(explicit=None):
     if explicit:return Path(explicit).resolve()
+    if os.name!='nt':
+        import shutil
+        for c in [shutil.which('uv'),Path.home()/'.local/bin/uv',Path('/root/.local/bin/uv'),ROOT/'.bootstrap/bin/uv']:
+            if c and Path(c).is_file():return Path(c).resolve()
+        subprocess.run([sys.executable,'-m','venv',str(ROOT/'.bootstrap')],check=True)
+        subprocess.run([str(ROOT/'.bootstrap/bin/python'),'-m','pip','install','uv==0.13.1'],check=True)
+        return ROOT/'.bootstrap/bin/uv'
     p=ROOT/'.bootstrap/Scripts/uv.exe'
     if not p.is_file():
         subprocess.run([sys.executable,'-m','venv',str(ROOT/'.bootstrap')],check=True)

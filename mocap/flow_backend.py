@@ -68,6 +68,8 @@ def activate():
             except OSError as error:raise RuntimeError('Keep the app and its models on the same drive, or enable Windows symbolic links.') from error
     os.chdir(root)
     if str(root) not in sys.path:sys.path.insert(0,str(root))
+    from .platform_paths import configure_headless_opengl
+    configure_headless_opengl()
     os.environ.setdefault('WANDB_MODE','disabled')
     # An upstream hub import would otherwise require a first-run network fetch.
     original=torch.hub.load
@@ -431,8 +433,9 @@ def run_stage(project,stage,result,emit,force=False):
     latest.setdefault('pipeline',{}).update(model='flowhmr',result='initial',htd_refine=False,footmr=False)
     latest.setdefault('stages',{})[stage]=dict(status='complete',elapsed=time.monotonic()-started,output=str(output))
     atomic_json(project/'project.json',latest)
+    from .platform_paths import process_peak_rss
     emit('complete',stage=stage,output=str(output),cached=False,elapsed=time.monotonic()-started,
-         peak_ram_gib=psutil.Process().memory_info().peak_wset/1024**3,
+         peak_ram_gib=process_peak_rss()/1024**3,
          peak_cuda_allocated_gib=torch.cuda.max_memory_allocated()/1024**3 if torch.cuda.is_initialized() else 0)
 
 
@@ -479,5 +482,6 @@ def run_post(project,stage,result,emit,force=False):
     latest.setdefault('stages',{})[stage]=dict(status='complete',elapsed=time.monotonic()-started,output=str(output))
     atomic_json(project/'project.json',latest)
     if stage in ('export','flow_export','rig','mesh'):(project/'flow_export_pending.json').unlink(missing_ok=True)
+    from .platform_paths import process_peak_rss
     emit('complete',stage=stage,output=str(output),cached=cached,elapsed=time.monotonic()-started,
-        peak_ram_gib=psutil.Process().memory_info().peak_wset/1024**3)
+        peak_ram_gib=process_peak_rss()/1024**3)

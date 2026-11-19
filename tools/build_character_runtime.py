@@ -9,7 +9,8 @@ def discover(explicit=None):
     for value in values:
         if not value:continue
         path=Path(value).resolve()
-        executable=path/'blender.exe' if path.is_dir() else path
+        bin_name='blender.exe' if os.name=='nt' else 'blender'
+        executable=path/bin_name if path.is_dir() else path
         if not executable.is_file():
             if value==explicit:raise FileNotFoundError('Blender executable not found: '+str(executable))
             continue
@@ -18,7 +19,7 @@ def discover(explicit=None):
             raise ValueError('Character processing requires Blender 4.5 LTS. Use --blender-dir.')
         folder=executable.parent
         if not (folder/'4.5/python').is_dir() or not (folder/'license').is_dir():
-            raise ValueError('Supply the complete Blender 4.5 Windows distribution, including Python and licenses.')
+            raise ValueError('Supply the complete Blender 4.5 distribution, including Python and licenses.')
         return executable,result.stdout.splitlines()[0]
     raise FileNotFoundError('Install/extract Blender 4.5 LTS and pass --blender-dir, or set RGBMOCAP_BLENDER.')
 

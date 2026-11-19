@@ -29,7 +29,7 @@ def reuse_dlls(base, target, pins):
         dll, old = target / name, base / name
         if not dll.is_file() or not old.is_file() or old.is_symlink():
             continue
-        if getattr(old.stat(), 'st_file_attributes', 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+        if getattr(old.stat(), 'st_file_attributes', 0) & getattr(stat, 'FILE_ATTRIBUTE_REPARSE_POINT', 0):
             continue
         if not valid(old, row) or not valid(dll, row):
             continue
@@ -60,16 +60,46 @@ def wheel(root, row, cache):
     return file
 
 
+def reuse_cuda_libs_posix(base_site, target_site):
+    """Hardlink identical CUDA .so payloads between ExMR and GEM-X on Linux."""
+    shared = 0
+    base_nv, target_nv = Path(base_site) / 'nvidia', Path(target_site) / 'nvidia'
+    if not base_nv.is_dir() or not target_nv.is_dir():
+        return 0
+    for cand in target_nv.rglob('*.so*'):
+        if cand.is_symlink() or not cand.is_file() or cand.stat().st_size < 65536:
+            continue
+        rel = cand.relative_to(target_nv)
+        old = base_nv / rel
+        if old.is_symlink() or not old.is_file() or old.stat().st_size != cand.stat().st_size:
+            continue
+        if sha256(old) != sha256(cand):
+            continue
+        link = cand.with_name(cand.name + '.gemx-link')
+        try:
+            os.link(old, link)
+            os.replace(link, cand)
+        except OSError:
+            link.unlink(missing_ok=True)
+        else:
+            shared += cand.stat().st_size
+    return shared
+
+
 def setup(root=ROOT):
-    if os.name != 'nt':
-        raise RuntimeError('GEM-X setup is available on Windows.')
     root = Path(root).resolve()
     lock = json.loads((root / LOCK).read_text(encoding='utf-8'))
     base_lock = json.loads((root / 'installer/runtime-lock.json').read_text(encoding='utf-8'))
-    base = root / 'runtime_exmr/python.exe'
-    uv = root / '.setup/bootstrap-git/uv.exe'
-    if not base.is_file() or not uv.is_file() or sha256(uv) != base_lock['uv_sha256']:
-        raise RuntimeError('Run install.cmd first to prepare ExMR Python and the installer.')
+    if os.name == 'nt':
+        base = root / 'runtime_exmr/python.exe'
+        uv = root / '.setup/bootstrap-git/uv.exe'
+        if not base.is_file() or not uv.is_file() or sha256(uv) != base_lock['uv_sha256']:
+            raise RuntimeError('Run install.cmd first to prepare ExMR Python and the installer.')
+    else:
+        base = engine.runtime_py(root / 'runtime_exmr')
+        uv = engine.find_uv_binary(root)
+        if not base.is_file():
+            raise RuntimeError('Run ./install_linux.sh first to prepare ExMR Python and the installer.')
     logs = root / '.setup/logs'
     logs.mkdir(parents=True, exist_ok=True)
     cache = root / '.setup/gemx-downloads'
@@ -79,9 +109,12 @@ def setup(root=ROOT):
         print('GEM-X setup: ' + label, flush=True)
         engine.run(args, root, None, logs / ('gemx-' + label + '.log'))
 
+    def venv_py(folder):
+        return (folder / 'Scripts/python.exe') if os.name == 'nt' else (folder / 'bin/python')
+
     def verify(folder):
         report = logs / 'gemx-verification.json'
-        run([folder / 'Scripts/python.exe', '-I', '-B', '-X', 'utf8',
+        run([venv_py(folder), '-I', '-B', '-X', 'utf8',
              root / 'installer/verify_gemx.py', folder, root / LOCK, report], 'verify')
         return json.loads(report.read_text(encoding='utf-8'))
 
@@ -96,7 +129,7 @@ def setup(root=ROOT):
             generation = json.loads(registration.read_text(encoding='utf-8'))['generation']
             if re.fullmatch(r'[0-9a-f]{12}-[0-9a-f]{8}', generation):
                 candidate = parent / generation
-                is_link = getattr(candidate.lstat(), 'st_file_attributes', 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
+                is_link = candidate.is_symlink() or engine.is_reparse_point(candidate.lstat())
                 if candidate.is_dir() and not is_link and (candidate / '.gemx-managed').is_file():
                     previous = candidate
         except (OSError, ValueError, KeyError, TypeError):
@@ -116,22 +149,51 @@ def setup(root=ROOT):
         folder.mkdir()
         committed = False
         try:
-            run([base, '-I', '-B', '-m', 'venv', '--copies', '--without-pip', folder], 'python')
-            target = folder / 'Lib/site-packages'
-            requirements = folder / 'packages.txt'
-            requirements.write_text('\n'.join(
-                wheel(root, row, cache).as_uri() + ' --hash=sha256:' + row['sha256']
-                for row in lock['packages']) + '\n', encoding='utf-8')
-            run([uv, 'pip', 'install', '--python', folder / 'Scripts/python.exe', '--target', target,
-                 '--offline', '--no-index', '--no-deps', '--require-hashes', '--only-binary', ':all:',
-                 '--link-mode', 'copy', '--no-cache', '-r', requirements], 'packages')
-            requirements.unlink()
+            if os.name == 'nt':
+                run([base, '-I', '-B', '-m', 'venv', '--copies', '--without-pip', folder], 'python')
+                target = folder / 'Lib/site-packages'
+                requirements = folder / 'packages.txt'
+                requirements.write_text('\n'.join(
+                    wheel(root, row, cache).as_uri() + ' --hash=sha256:' + row['sha256']
+                    for row in lock['packages']) + '\n', encoding='utf-8')
+                run([uv, 'pip', 'install', '--python', venv_py(folder), '--target', target,
+                     '--offline', '--no-index', '--no-deps', '--require-hashes', '--only-binary', ':all:',
+                     '--link-mode', 'copy', '--no-cache', '-r', requirements], 'packages')
+                requirements.unlink()
+            else:
+                run([base, '-I', '-B', '-m', 'venv', '--without-pip', folder], 'python')
+                target = folder / 'lib/python3.12/site-packages'
+                target.mkdir(parents=True, exist_ok=True)
+                from tools.linux_install import build_bundled_wheels, SKIP_POSIX_PACKAGES, PYTORCH_CU128_INDEX
+                build_bundled_wheels(root / '.setup/bootstrap-git/wheels')
+                cu_pkgs = [f"{r['name']}=={r['version']}" for r in lock['packages'] if '+cu' in r['version']]
+                if cu_pkgs:
+                    run([uv, 'pip', 'install', '--python', venv_py(folder), '--target', target,
+                         '--extra-index-url', PYTORCH_CU128_INDEX, '--index-strategy', 'unsafe-best-match',
+                         *cu_pkgs], 'cuda-packages')
+                req_lines = []
+                for row in lock['packages']:
+                    if row['name'] in SKIP_POSIX_PACKAGES:
+                        continue
+                    if 'bundled' in row:
+                        req_lines.append(str((root / '.setup/bootstrap-git' / row['bundled']).resolve()))
+                    else:
+                        req_lines.append(f"{row['name']}=={row['version']}")
+                requirements = folder / 'packages.txt'
+                requirements.write_text('\n'.join(req_lines) + '\n', encoding='utf-8')
+                run([uv, 'pip', 'install', '--python', venv_py(folder), '--target', target,
+                     '--extra-index-url', PYTORCH_CU128_INDEX, '--index-strategy', 'unsafe-best-match',
+                     '--no-deps', '--only-binary', ':all:', '-r', requirements], 'packages')
+                requirements.unlink()
             source = lock['source']
             archive = download(cache, 'gem-x-' + source['commit'], source)
             extract_source(archive, {**source, 'archive_root': 'GEM-X-' + source['commit']},
                            folder / 'engine')
-            shared = reuse_dlls(base.parent / 'Lib/site-packages/torch/lib', target / 'torch/lib',
-                                lock['shared_cuda_dlls'])
+            if os.name == 'nt':
+                shared = reuse_dlls(base.parent / 'Lib/site-packages/torch/lib', target / 'torch/lib',
+                                    lock['shared_cuda_dlls'])
+            else:
+                shared = reuse_cuda_libs_posix(root / 'runtime_exmr/lib/python3.12/site-packages', target)
             report = verify(folder)
             if runtime_id(root) != tag:
                 raise RuntimeError('GEM-X setup sources changed. Run setup again.')

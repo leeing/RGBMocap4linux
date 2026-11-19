@@ -1,9 +1,10 @@
-"""Optional SAM 3.1 overlay on the pinned Windows ExMR runtime."""
+"""Optional SAM 3.1 overlay on the pinned ExMR runtime."""
 
 import json
 import sys
 
 from .paths import ROOT
+from .platform_paths import runtime_python
 
 SUPPORTED = frozenset(('exmr', 'flowhmr', 'gvhmr'))
 REVISION = 'f1647e8d0c1d280991f4d1b7d974c2704537fe66'
@@ -28,7 +29,7 @@ def activate(folder):
 
 def command(args):
     location()
-    python = ROOT / 'runtime_exmr/python.exe'
+    python = runtime_python(ROOT / 'runtime_exmr')
     if not python.is_file():
         raise RuntimeError('The ExMR runtime is missing. Run install.cmd before Setup_SAM31.cmd.')
     return [str(python), '-I', '-X', 'utf8', '-B', '-u',

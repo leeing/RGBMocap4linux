@@ -30,10 +30,14 @@ from mocap.storage import atomic_json
 
 def run_step(command,root,cancel,log):
     """Keep opaque setup/build/hash phases visibly active, without fake percentages."""
+    import signal
     started=time.monotonic();notice=started
     with Path(log).open('w',encoding='utf-8') as output:
-        process=subprocess.Popen([str(v) for v in command],cwd=root,env=engine.clean_env(root),
-            stdout=output,stderr=subprocess.STDOUT,creationflags=0x08000000)
+        popen_kwargs = dict(cwd=root, env=engine.clean_env(root),
+                            stdout=output, stderr=subprocess.STDOUT, creationflags=engine.NO_WINDOW_FLAGS)
+        if os.name != 'nt':
+            popen_kwargs['start_new_session'] = True
+        process=subprocess.Popen([str(v) for v in command], **popen_kwargs)
         try:
             while process.poll() is None:
                 engine.check_cancel(cancel);time.sleep(.2)
@@ -41,8 +45,12 @@ def run_step(command,root,cancel,log):
                     notice=time.monotonic()
                     print('MAMMA setup: '+Path(log).stem+' is working ('+str(round(notice-started))+' s).',flush=True)
         except BaseException:
-            subprocess.run([str(Path(os.environ['SystemRoot'])/'System32/taskkill.exe'),'/PID',str(process.pid),'/T','/F'],
-                stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,creationflags=0x08000000)
+            if os.name == 'nt':
+                subprocess.run([str(Path(os.environ['SystemRoot'])/'System32/taskkill.exe'),'/PID',str(process.pid),'/T','/F'],
+                    stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,creationflags=engine.NO_WINDOW_FLAGS)
+            else:
+                try: os.killpg(process.pid, signal.SIGTERM)
+                except OSError: process.kill()
             process.wait(timeout=30);raise
     if process.returncode:
         raise RuntimeError('A setup step failed. '+Path(log).read_text(encoding='utf-8',errors='replace')[-3500:])
@@ -57,17 +65,31 @@ def identity(root=ROOT):
 
 
 def compiler():
-    cuda=Path(os.environ.get('CUDA_PATH_V12_8',r'C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA\v12.8'))
-    if not (cuda/'bin/nvcc.exe').is_file():
-        raise RuntimeError('MAMMA native setup needs NVIDIA CUDA Toolkit 12.8 (including nvcc). See docs/MAMMA.md. The NVIDIA driver alone does not include this compiler.')
-    vswhere=Path(os.environ.get('ProgramFiles(x86)',r'C:\Program Files (x86)'))/'Microsoft Visual Studio/Installer/vswhere.exe'
-    if not vswhere.is_file():raise RuntimeError('Install Visual Studio 2022 Build Tools with Desktop development with C++ and the Windows SDK. See docs/MAMMA.md.')
-    found=subprocess.run([str(vswhere),'-utf8','-latest','-products','*','-version','[17.0,18.0)',
-        '-requires','Microsoft.VisualStudio.Component.VC.Tools.x86.x64','-property','installationPath'],
-        capture_output=True,text=True,encoding='utf-8',errors='replace',check=True)
-    vc=Path(found.stdout.strip())/'VC/Auxiliary/Build/vcvars64.bat'
-    if not vc.is_file():raise RuntimeError('Visual Studio 2022 C++ compiler was not found. See docs/MAMMA.md.')
-    return cuda,vc
+    if os.name == 'nt':
+        cuda=Path(os.environ.get('CUDA_PATH_V12_8',r'C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA\v12.8'))
+        if not (cuda/'bin/nvcc.exe').is_file():
+            raise RuntimeError('MAMMA native setup needs NVIDIA CUDA Toolkit 12.8 (including nvcc). See docs/MAMMA.md. The NVIDIA driver alone does not include this compiler.')
+        vswhere=Path(os.environ.get('ProgramFiles(x86)',r'C:\Program Files (x86)'))/'Microsoft Visual Studio/Installer/vswhere.exe'
+        if not vswhere.is_file():raise RuntimeError('Install Visual Studio 2022 Build Tools with Desktop development with C++ and the Windows SDK. See docs/MAMMA.md.')
+        found=subprocess.run([str(vswhere),'-utf8','-latest','-products','*','-version','[17.0,18.0)',
+            '-requires','Microsoft.VisualStudio.Component.VC.Tools.x86.x64','-property','installationPath'],
+            capture_output=True,text=True,encoding='utf-8',errors='replace',check=True)
+        vc=Path(found.stdout.strip())/'VC/Auxiliary/Build/vcvars64.bat'
+        if not vc.is_file():raise RuntimeError('Visual Studio 2022 C++ compiler was not found. See docs/MAMMA.md.')
+        return cuda,vc
+    cuda_candidates = [
+        *( [Path(p)] if (p := os.environ.get('CUDA_HOME') or os.environ.get('CUDA_PATH')) else [] ),
+        Path('/usr/local/cuda-12.8'),
+        Path('/usr/local/cuda'),
+        *( [Path(nv).resolve().parent.parent] if (nv := shutil.which('nvcc')) else [] ),
+    ]
+    cuda = next((c for c in cuda_candidates if (c / 'bin/nvcc').is_file()), None)
+    if cuda is None:
+        raise RuntimeError('Native CUDA build needs CUDA Toolkit 12.8 (nvcc). Set CUDA_HOME or install /usr/local/cuda-12.8.')
+    cxx = shutil.which(os.environ.get('CXX', 'g++')) or shutil.which('g++')
+    if not cxx:
+        raise RuntimeError('Native CUDA build needs g++ (build-essential).')
+    return cuda, Path(cxx)
 
 
 def fetch_package(row,cache):
@@ -109,9 +131,7 @@ def extract_source(archive_path,spec,destination):
 
 def setup(args):
     lock=json.loads((ROOT/'installer/mamma-runtime-lock.json').read_text(encoding='utf-8'))
-    uv=ROOT/'.setup/bootstrap-git/uv.exe'
-    if not uv.is_file() or engine.sha(uv)!=lock['uv_sha256']:
-        raise RuntimeError('Run install.cmd first to prepare the verified setup helper.')
+    uv=engine.find_uv_binary(ROOT, lock)
     with app_lock(ROOT):
         tag=identity();dest=ROOT/'runtime_mamma'/tag[:20]
         configuration=ROOT/'.setup/mamma-runtime.json'
@@ -119,6 +139,7 @@ def setup(args):
             try:
                 previous=json.loads(configuration.read_text(encoding='utf-8'))
                 candidate=Path(previous['python']).parent
+                if candidate.name == 'bin': candidate = candidate.parent
                 if previous.get('managed_id')==tag and candidate.is_relative_to(ROOT/'runtime_mamma'):
                     dest=candidate
             except (OSError,ValueError,KeyError,TypeError):pass
@@ -126,7 +147,7 @@ def setup(args):
             try:
                 from mocap.mamma_runtime import configure
                 report=verify(dest,lock)
-                configure(dest/'python.exe',dest/'engine',managed_id=tag)
+                configure(engine.runtime_py(dest),dest/'engine',managed_id=tag)
                 print('Verified MAMMA runtime retained. Models and projects were not changed.',flush=True)
                 return report
             except Exception as error:print('Existing MAMMA generation needs repair: '+str(error),flush=True)
@@ -141,15 +162,30 @@ def setup(args):
             logs=setup/'logs';logs.mkdir(exist_ok=True)
             print('MAMMA: separate Python 3.11 / CUDA 12.8 environment. Download estimate %.2f GiB; installed estimate 6-8 GiB, excluding models and compiler tools.' % (sum(p['bytes'] for p in lock['packages'])/1024**3),flush=True)
             run_step([uv,'python','install',lock['python'],'--install-dir',setup/'python','--no-bin','--no-registry','--no-config'],ROOT,None,logs/'mamma-python.log')
-            shutil.copytree(engine.python_home(ROOT,lock['python']),stage,dirs_exist_ok=True,ignore=shutil.ignore_patterns('__pycache__','*.pyc'))
-            py=stage/'python.exe';target=stage/'Lib/site-packages'
-            local={p['name']:fetch_package(p,cache) for p in lock['packages']}
-            wheels=[p for p in lock['packages'] if p['kind']=='wheel']
-            req=stage/'locked-wheels.txt'
-            req.write_text('\n'.join(local[p['name']].as_uri()+' --hash=sha256:'+p['sha256'] for p in wheels)+'\n',encoding='utf-8')
-            print('MAMMA: installing hash-verified packages...',flush=True)
-            run_step([uv,'pip','install','--python',py,'--target',target,'--no-deps','--offline','--no-index',
-                '--require-hashes','--only-binary',':all:','--link-mode','copy','--no-cache','-r',req],ROOT,None,logs/'mamma-packages.log')
+            shutil.copytree(engine.python_home(ROOT,lock['python']),stage,symlinks=(os.name!='nt'),dirs_exist_ok=True,ignore=shutil.ignore_patterns('__pycache__','*.pyc'))
+            py=engine.runtime_py(stage);target=engine.runtime_site(stage,lock['python'])
+            target.mkdir(parents=True,exist_ok=True)
+            if os.name == 'nt':
+                local={p['name']:fetch_package(p,cache) for p in lock['packages']}
+                wheels=[p for p in lock['packages'] if p['kind']=='wheel']
+                req=stage/'locked-wheels.txt'
+                req.write_text('\n'.join(local[p['name']].as_uri()+' --hash=sha256:'+p['sha256'] for p in wheels)+'\n',encoding='utf-8')
+                print('MAMMA: installing hash-verified packages...',flush=True)
+                run_step([uv,'pip','install','--python',py,'--target',target,'--no-deps','--offline','--no-index',
+                    '--require-hashes','--only-binary',':all:','--link-mode','copy','--no-cache','-r',req],ROOT,None,logs/'mamma-packages.log')
+            else:
+                from tools.linux_install import SKIP_POSIX_PACKAGES, PYTORCH_CU128_INDEX
+                local={p['name']:fetch_package(p,cache) for p in lock['packages'] if p['kind']=='source'}
+                cu_pkgs=[f"{p['name']}=={p['version']}" for p in lock['packages'] if p['kind']=='wheel' and '+cu' in p['version']]
+                print('MAMMA: installing Linux CUDA wheels...',flush=True)
+                if cu_pkgs:
+                    run_step([uv,'pip','install','--python',py,'--target',target,
+                        '--extra-index-url',PYTORCH_CU128_INDEX,'--index-strategy','unsafe-best-match',*cu_pkgs],ROOT,None,logs/'mamma-cuda.log')
+                req=stage/'locked-wheels.txt'
+                req.write_text('\n'.join(f"{p['name']}=={p['version']}" for p in lock['packages']
+                    if p['kind']=='wheel' and p['name'] not in SKIP_POSIX_PACKAGES)+'\n',encoding='utf-8')
+                run_step([uv,'pip','install','--python',py,'--target',target,'--no-deps','--only-binary',':all:',
+                    '--extra-index-url',PYTORCH_CU128_INDEX,'--index-strategy','unsafe-best-match','-r',req],ROOT,None,logs/'mamma-packages.log')
             for p in lock['packages']:
                 if p['kind']!='source':continue
                 print('MAMMA: building pinned Python package '+p['name'],flush=True)
@@ -163,19 +199,35 @@ def setup(args):
             adapt_sdf(sources/'sdf')
             os.replace(sources/'mamma',stage/'engine')
             cap=subprocess.run([str(py),'-I','-X','utf8','-c',"import torch;assert torch.cuda.is_available();print('.'.join(map(str,torch.cuda.get_device_capability())))"],
-                capture_output=True,text=True,encoding='utf-8',errors='replace',check=True,creationflags=0x08000000).stdout.strip()
+                env=engine.clean_env(ROOT),capture_output=True,text=True,encoding='utf-8',errors='replace',check=True,creationflags=engine.NO_WINDOW_FLAGS).stdout.strip()
             if not __import__('re').fullmatch(r'\d+\.\d+',cap):raise ValueError('Invalid CUDA architecture.')
-            build=stage/'build-native.cmd'
-            lines=['@echo off','setlocal DisableDelayedExpansion','chcp 65001 >nul','call '+quoted(vc),'if errorlevel 1 exit /b 1',
-                'set "CUDA_HOME='+str(cuda).replace('%','%%')+'"','set "TORCH_CUDA_ARCH_LIST='+cap+'"',
-                'set "MAX_JOBS=2"','set "DISTUTILS_USE_SDK=1"','set "MSSdk=1"','set "FORCE_CUDA=1"',
-                'set "SAM2_BUILD_ALLOW_ERRORS=0"','set "SAM2_BUILD_CUDA=1"']
-            for name in ('sam2','sdf'):
-                lines+=[' '.join(quoted(x) for x in [uv,'pip','install','--python',py,'--target',target,'--no-deps','--no-build-isolation',
-                        '--no-index','--offline','--no-cache','--link-mode','copy',sources/name]),'if errorlevel 1 exit /b 1']
-            lines+=['exit /b 0'];build.write_text('\n'.join(lines)+'\n',encoding='utf-8')
             print('MAMMA: compiling native SAM 2 and SDF for this GPU (SM '+cap+'). See .setup/logs/mamma-native.log.',flush=True)
-            run_step([os.environ.get('COMSPEC','cmd.exe'),'/d','/c',str(build)],ROOT,None,logs/'mamma-native.log')
+            if os.name == 'nt':
+                build=stage/'build-native.cmd'
+                lines=['@echo off','setlocal DisableDelayedExpansion','chcp 65001 >nul','call '+quoted(vc),'if errorlevel 1 exit /b 1',
+                    'set "CUDA_HOME='+str(cuda).replace('%','%%')+'"','set "TORCH_CUDA_ARCH_LIST='+cap+'"',
+                    'set "MAX_JOBS=2"','set "DISTUTILS_USE_SDK=1"','set "MSSdk=1"','set "FORCE_CUDA=1"',
+                    'set "SAM2_BUILD_ALLOW_ERRORS=0"','set "SAM2_BUILD_CUDA=1"']
+                for name in ('sam2','sdf'):
+                    lines+=[' '.join(quoted(x) for x in [uv,'pip','install','--python',py,'--target',target,'--no-deps','--no-build-isolation',
+                            '--no-index','--offline','--no-cache','--link-mode','copy',sources/name]),'if errorlevel 1 exit /b 1']
+                lines+=['exit /b 0'];build.write_text('\n'.join(lines)+'\n',encoding='utf-8')
+                run_step([os.environ.get('COMSPEC','cmd.exe'),'/d','/c',str(build)],ROOT,None,logs/'mamma-native.log')
+            else:
+                import shlex
+                build=stage/'build-native.sh'
+                lines=['#!/usr/bin/env bash','set -euo pipefail',
+                    f'export CUDA_HOME={shlex.quote(str(cuda))}',
+                    f'export PATH={shlex.quote(str(cuda / "bin"))}:"$PATH"',
+                    f'export CXX={shlex.quote(str(vc))}',
+                    f'export TORCH_CUDA_ARCH_LIST={shlex.quote(cap)}',
+                    'export MAX_JOBS=4','export FORCE_CUDA=1',
+                    'export SAM2_BUILD_ALLOW_ERRORS=0','export SAM2_BUILD_CUDA=1']
+                for name in ('sam2','sdf'):
+                    lines.append(' '.join(shlex.quote(str(x)) for x in [uv,'pip','install','--python',py,'--target',target,
+                        '--no-deps','--no-build-isolation','--no-index','--offline','--no-cache',sources/name]))
+                build.write_text('\n'.join(lines)+'\n',encoding='utf-8')
+                run_step(['bash',str(build)],ROOT,None,logs/'mamma-native.log')
             engine.prune_runtime(stage)
             report=verify(stage,lock)
             # Keep installations immutable. Publish the runtime pointer only after
@@ -185,9 +237,9 @@ def setup(args):
             promoted=dest
             report=verify(dest,lock)
             from mocap.mamma_runtime import configure
-            report.update(runtime_id=tag,cuda_arch=cap,installed_bytes=sum(p.stat().st_size for p in dest.rglob('*') if p.is_file()))
+            report.update(runtime_id=tag,cuda_arch=cap,installed_bytes=sum(p.stat().st_size for p in dest.rglob('*') if p.is_file() and not p.is_symlink()))
             atomic_json(dest/'ready.json',report)
-            configure(dest/'python.exe',dest/'engine',managed_id=tag)
+            configure(engine.runtime_py(dest),dest/'engine',managed_id=tag)
             committed=True
             try:atomic_json(setup/'mamma-install-report.json',report)
             except OSError:print('MAMMA is ready; the optional disk-size report could not be saved.',flush=True)
@@ -201,7 +253,7 @@ def setup(args):
 
 def verify(folder,lock):
     report=folder/'verification.json'
-    run_step([folder/'python.exe','-I','-X','utf8',ROOT/'installer/verify_mamma.py','--lock',ROOT/'installer/mamma-runtime-lock.json',
+    run_step([engine.runtime_py(folder),'-I','-X','utf8',ROOT/'installer/verify_mamma.py','--lock',ROOT/'installer/mamma-runtime-lock.json',
                 '--output',report],ROOT,None,ROOT/'.setup/logs/mamma-verify.log')
     return json.loads(report.read_text(encoding='utf-8'))
 

@@ -1,5 +1,6 @@
-"""Windows shared camera frames. One capture owner, bounded independent readers."""
-import ctypes,os,re,struct,time,uuid,math
+"""Shared camera frames. One capture owner, bounded independent readers."""
+import ctypes,os,re,struct,tempfile,time,uuid,math
+from pathlib import Path
 from multiprocessing import shared_memory
 import numpy as np
 
@@ -10,25 +11,58 @@ FORMAT=struct.Struct('<QdI')
 
 class Mutex:
     def __init__(self,name,create):
-        if os.name!='nt':raise RuntimeError('Live shared camera streams require Windows.')
-        dll=ctypes.WinDLL('kernel32',use_last_error=True)
-        dll.CreateMutexW.argtypes=[ctypes.c_void_p,ctypes.c_int,ctypes.c_wchar_p];dll.CreateMutexW.restype=ctypes.c_void_p
-        dll.OpenMutexW.argtypes=[ctypes.c_ulong,ctypes.c_int,ctypes.c_wchar_p];dll.OpenMutexW.restype=ctypes.c_void_p
-        dll.WaitForSingleObject.argtypes=[ctypes.c_void_p,ctypes.c_ulong];dll.WaitForSingleObject.restype=ctypes.c_ulong
-        dll.ReleaseMutex.argtypes=[ctypes.c_void_p];dll.ReleaseMutex.restype=ctypes.c_int
-        dll.CloseHandle.argtypes=[ctypes.c_void_p];dll.CloseHandle.restype=ctypes.c_int
-        self.dll=dll;self.handle=dll.CreateMutexW(None,False,name) if create else dll.OpenMutexW(0x100001,False,name)
-        if not self.handle:raise ctypes.WinError(ctypes.get_last_error())
+        self.created=bool(create);self.handle=None;self.fd=None;self.path=None
+        if os.name == 'nt':
+            dll=ctypes.WinDLL('kernel32',use_last_error=True)
+            dll.CreateMutexW.argtypes=[ctypes.c_void_p,ctypes.c_int,ctypes.c_wchar_p];dll.CreateMutexW.restype=ctypes.c_void_p
+            dll.OpenMutexW.argtypes=[ctypes.c_ulong,ctypes.c_int,ctypes.c_wchar_p];dll.OpenMutexW.restype=ctypes.c_void_p
+            dll.WaitForSingleObject.argtypes=[ctypes.c_void_p,ctypes.c_ulong];dll.WaitForSingleObject.restype=ctypes.c_ulong
+            dll.ReleaseMutex.argtypes=[ctypes.c_void_p];dll.ReleaseMutex.restype=ctypes.c_int
+            dll.CloseHandle.argtypes=[ctypes.c_void_p];dll.CloseHandle.restype=ctypes.c_int
+            self.dll=dll;self.handle=dll.CreateMutexW(None,False,name) if create else dll.OpenMutexW(0x100001,False,name)
+            if not self.handle:raise ctypes.WinError(ctypes.get_last_error())
+        else:
+            import fcntl
+            self.fcntl=fcntl
+            if not re.fullmatch(r'rgbmocap-pear-[0-9a-f]{32}-lock',name):raise ValueError('Invalid mutex name')
+            shm_dir=Path('/dev/shm') if Path('/dev/shm').is_dir() else Path(tempfile.gettempdir())
+            self.path=shm_dir/name
+            flags=(os.O_CREAT|os.O_RDWR) if create else os.O_RDWR
+            self.fd=os.open(self.path,flags,0o600)
     def acquire(self,milliseconds=0):
-        result=self.dll.WaitForSingleObject(self.handle,milliseconds)
-        if result==258:return False
-        if result==128:
-            self.release();raise RuntimeError('Camera stream owner stopped while updating a frame.')
-        if result!=0:raise ctypes.WinError(ctypes.get_last_error())
-        return True
-    def release(self):self.dll.ReleaseMutex(self.handle)
+        if os.name == 'nt':
+            result=self.dll.WaitForSingleObject(self.handle,milliseconds)
+            if result==258:return False
+            if result==128:
+                self.release();raise RuntimeError('Camera stream owner stopped while updating a frame.')
+            if result!=0:raise ctypes.WinError(ctypes.get_last_error())
+            return True
+        deadline=time.monotonic()+max(0.,milliseconds/1000.)
+        while True:
+            try:
+                self.fcntl.flock(self.fd,self.fcntl.LOCK_EX|self.fcntl.LOCK_NB)
+                return True
+            except BlockingIOError:
+                pass
+            except OSError as exc:
+                import errno
+                if exc.errno not in (errno.EACCES,errno.EAGAIN):raise
+            if time.monotonic()>=deadline:return False
+            time.sleep(.002)
+    def release(self):
+        if os.name == 'nt':
+            self.dll.ReleaseMutex(self.handle)
+        elif self.fd is not None:
+            self.fcntl.flock(self.fd,self.fcntl.LOCK_UN)
     def close(self):
-        if self.handle:self.dll.CloseHandle(self.handle);self.handle=None
+        if os.name == 'nt':
+            if self.handle:self.dll.CloseHandle(self.handle);self.handle=None
+        else:
+            if self.fd is not None:
+                try:os.close(self.fd)
+                finally:self.fd=None
+            if self.created and self.path is not None:
+                self.path.unlink(missing_ok=True);self.path=None
 
 class FrameWriter:
     def __init__(self,shape):

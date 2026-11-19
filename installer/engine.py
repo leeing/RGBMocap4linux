@@ -4,9 +4,58 @@ Every path is scoped to the Setup folder. Runtime installation is staged and
 verified before commit; models, projects and application caches are never moved.
 """
 from __future__ import annotations
-import argparse, ctypes, hashlib, importlib.metadata, json, msvcrt, os
+import argparse, ctypes, hashlib, importlib.metadata, json, os
+if os.name == 'nt':
+    import msvcrt
+else:
+    import fcntl, signal
 from pathlib import Path
 import re, shutil, stat, subprocess, sys, time, urllib.error, urllib.parse, urllib.request, zipfile
+
+REPARSE_FLAG = getattr(stat, 'FILE_ATTRIBUTE_REPARSE_POINT', 0)
+NO_WINDOW_FLAGS = getattr(subprocess, 'CREATE_NO_WINDOW', 0) if os.name == 'nt' else 0
+
+
+def is_reparse_point(st):
+    return bool(getattr(st, 'st_file_attributes', 0) & REPARSE_FLAG)
+
+
+def runtime_py(folder):
+    folder = Path(folder)
+    if os.name == 'nt':
+        return folder / 'python.exe'
+    for rel in ('bin/python', 'bin/python3'):
+        cand = folder / rel
+        if cand.is_file() or cand.is_symlink():
+            return cand
+    return folder / 'bin/python'
+
+
+def runtime_site(folder, py_version):
+    folder = Path(folder)
+    if os.name == 'nt':
+        return folder / 'Lib/site-packages'
+    mm = '.'.join(str(py_version).split('.')[:2])
+    return folder / f'lib/python{mm}/site-packages'
+
+
+def find_uv_binary(root, lock=None):
+    root = Path(root)
+    if os.name == 'nt':
+        uv = root / '.setup/bootstrap-git/uv.exe'
+        if not uv.is_file() or (lock and 'uv_sha256' in lock and sha(uv) != lock['uv_sha256']):
+            raise RuntimeError('Run install.cmd first to prepare the verified setup helper.')
+        return uv
+    candidates = [
+        root / '.setup/bootstrap-git/uv',
+        *( [Path(w)] if (w := shutil.which('uv')) else [] ),
+        Path.home() / '.local/bin/uv',
+        Path('/root/.local/bin/uv'),
+    ]
+    for cand in candidates:
+        if cand.is_file() and os.access(cand, os.X_OK):
+            return cand.resolve()
+    raise RuntimeError('Run ./install_linux.sh first to prepare uv and base runtimes.')
 
 PREFIX='@@SETUP@@'
 TARGETS={'shared':'runtime','gui':'runtime_gui','flow':'runtime_flow','hand':'runtime_hand','htd':'runtime_htd','exmr':'runtime_exmr'}
@@ -36,7 +85,7 @@ def inside(root,path):
 def remove_owned(setup,path):
     p=inside(setup,path)
     if p.exists():
-        if p.is_symlink() or p.stat().st_file_attributes&stat.FILE_ATTRIBUTE_REPARSE_POINT:raise ValueError('Unexpected installer link')
+        if p.is_symlink() or is_reparse_point(p.stat()):raise ValueError('Unexpected installer link')
         shutil.rmtree(p)
 
 def clean_env(root):
@@ -47,6 +96,10 @@ def clean_env(root):
         UV_NO_CONFIG='1',UV_NO_PROGRESS='1',UV_PYTHON_NO_REGISTRY='1',
         UV_PYTHON_PREFERENCE='only-managed',TEMP=str(temp),TMP=str(temp),
         OMP_NUM_THREADS='4',OPENBLAS_NUM_THREADS='1',RGB_MOCAP_DATA=str(root))
+    if os.name != 'nt' and Path('/dev/dxg').exists() and Path('/usr/lib/wsl/lib').is_dir():
+        parts = [x for x in env.get('LD_LIBRARY_PATH', '').split(':') if x]
+        if '/usr/lib/wsl/lib' not in parts:
+            env['LD_LIBRARY_PATH'] = ':'.join(['/usr/lib/wsl/lib', *parts])
     return env
 
 def check_cancel(cancel):
@@ -55,14 +108,21 @@ def check_cancel(cancel):
 def run(command,root,cancel,log):
     check_cancel(cancel)
     with Path(log).open('w',encoding='utf8') as output:
-        p=subprocess.Popen([str(x) for x in command],cwd=root,env=clean_env(root),stdout=output,stderr=subprocess.STDOUT,
-                           creationflags=subprocess.CREATE_NO_WINDOW)
+        popen_kwargs = dict(cwd=root, env=clean_env(root), stdout=output, stderr=subprocess.STDOUT,
+                            creationflags=NO_WINDOW_FLAGS)
+        if os.name != 'nt':
+            popen_kwargs['start_new_session'] = True
+        p=subprocess.Popen([str(x) for x in command], **popen_kwargs)
         try:
             while p.poll() is None:
                 check_cancel(cancel);time.sleep(.2)
         except BaseException:
-            subprocess.run([str(Path(os.environ['SystemRoot'])/'System32/taskkill.exe'),'/PID',str(p.pid),'/T','/F'],
-                stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,creationflags=subprocess.CREATE_NO_WINDOW)
+            if os.name == 'nt':
+                subprocess.run([str(Path(os.environ['SystemRoot'])/'System32/taskkill.exe'),'/PID',str(p.pid),'/T','/F'],
+                    stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,creationflags=NO_WINDOW_FLAGS)
+            else:
+                try: os.killpg(p.pid, signal.SIGTERM)
+                except OSError: p.kill()
             p.wait(timeout=30);raise
     if p.returncode:
         tail=Path(log).read_text(encoding='utf8',errors='replace')[-3500:]
@@ -110,18 +170,26 @@ def download(p,cache,cancel,completed,total):
             emit(message='Retrying '+p['name'],phase='download',current=completed,total=total)
 
 def python_home(root,version):
-    p=inside(root,root/'.setup/python'/f'cpython-{version}-windows-x86_64-none')
-    if not (p/'python.exe').is_file():raise RuntimeError('The private Python download is incomplete: '+version)
-    return p
+    if os.name == 'nt':
+        p=inside(root,root/'.setup/python'/f'cpython-{version}-windows-x86_64-none')
+        if not (p/'python.exe').is_file():raise RuntimeError('The private Python download is incomplete: '+version)
+        return p
+    for base in (root/'.setup/python', Path.home()/'.local/share/uv/python', Path('/root/.local/share/uv/python')):
+        if not base.is_dir(): continue
+        for cand in sorted(base.glob(f'cpython-{version}-linux-*')):
+            if (cand/'bin/python3').is_file() or (cand/'bin/python').is_file():
+                return cand
+    raise RuntimeError('The private Python download is incomplete: '+version)
 
 def verify_group(stage,group,root,cancel,logs):
-    py=stage/'runtime/python.exe' if group['key']!='exmr' else stage/'runtime_exmr/python.exe'
+    py=runtime_py(stage/'runtime') if group['key']!='exmr' else runtime_py(stage/'runtime_exmr')
     if not py.is_file() and group.get('base'):
-        py=root/'runtime/python.exe'
+        py=runtime_py(root/'runtime')
     report=logs/(group['key']+'-verify.log')
     scripts=Path(__file__).resolve().parent
+    reg=scripts/'runtime_registry.py' if (scripts/'runtime_registry.py').is_file() else Path(root)/'mocap/runtime_registry.py'
     request=logs/(group['key']+'-verify-input.json');atomic_json(request,group)
-    run([py,'-I','-X','utf8',scripts/'verify_runtime.py',stage,request,scripts/'runtime_registry.py',root],root,cancel,report)
+    run([py,'-I','-X','utf8',scripts/'verify_runtime.py',stage,request,reg,root],root,cancel,report)
     lines=report.read_text(encoding='utf8').strip().splitlines();return json.loads(lines[-1])
 
 
@@ -238,7 +306,7 @@ def commit(root,resources,stage,lock,reports,cancel):
             if dst.exists():os.replace(dst,saved)
             files.append((dst,saved));shutil.copy2(src,dst)
         # Verify the committed layout with the real native correction backend.
-        py=root/'runtime/python.exe';log=root/'.setup/logs/native-verify.log'
+        py=runtime_py(root/'runtime');log=root/'.setup/logs/native-verify.log'
         code="import sys;sys.path.insert(0,sys.argv[1]);from mocap.correction import backend;assert backend().rgb_mocap_anatomical_version==1;from mocap.flow_sam import source_identity;source_identity(True);print('Native correction and application sources verified')"
         run([py,'-B','-c',code,str(root)],root,None,log)
         for name in ('models','projects'):(root/name).mkdir(exist_ok=True)
@@ -256,7 +324,7 @@ def commit(root,resources,stage,lock,reports,cancel):
 def main():
     p=argparse.ArgumentParser();p.add_argument('--root',type=Path,required=True);p.add_argument('--resources',type=Path,required=True);p.add_argument('--cancel',type=Path);args=p.parse_args()
     root=args.root.resolve();resources=args.resources.resolve();setup=root/'.setup'
-    if setup.exists() and (setup.is_symlink() or setup.stat().st_file_attributes&stat.FILE_ATTRIBUTE_REPARSE_POINT):raise ValueError('Installer folder must not be a link')
+    if setup.exists() and (setup.is_symlink() or is_reparse_point(setup.stat())):raise ValueError('Installer folder must not be a link')
     setup.mkdir(exist_ok=True);inside(setup,resources);lock=json.loads((resources/'runtime-lock.json').read_text(encoding='utf8'))
     # A retry can reuse or clear its own existing temporary files. Existing
     # application runtimes are renamed on commit, not copied a second time.
@@ -268,7 +336,10 @@ def main():
     required=max(2*1024**3,lock['fresh_free_bytes_required']-reusable)
     with (setup/'install.lock').open('a+b') as handle:
         handle.seek(0);handle.write(b'0');handle.flush();handle.seek(0)
-        msvcrt.locking(handle.fileno(),msvcrt.LK_NBLCK,1)
+        if os.name == 'nt':
+            msvcrt.locking(handle.fileno(),msvcrt.LK_NBLCK,1)
+        else:
+            fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
         try:
             checked={};failed=set()
             existing=root/'SETUP_RECEIPT.json'
@@ -290,7 +361,12 @@ def main():
             logs=setup/'logs';logs.mkdir(exist_ok=True)
             reused=reusable_groups(root,lock,args.cancel,logs,checked,failed)
             stage,reports=install_runtimes(root,resources,lock,args.cancel,reused);commit(root,resources,stage,lock,reports,args.cancel)
-        finally:handle.seek(0);msvcrt.locking(handle.fileno(),msvcrt.LK_UNLCK,1)
+        finally:
+            handle.seek(0)
+            if os.name == 'nt':
+                msvcrt.locking(handle.fileno(),msvcrt.LK_UNLCK,1)
+            else:
+                fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
     emit('complete',message='All runtimes are installed and verified.',receipt=str(root/'SETUP_RECEIPT.json'))
 
 if __name__=='__main__':

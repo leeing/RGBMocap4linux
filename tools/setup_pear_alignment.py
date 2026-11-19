@@ -1,9 +1,24 @@
 """Download pinned GeoCalib/Kornia support; no pip install or shared-package changes."""
 from pathlib import Path
-import json,zipfile,stat,uuid,subprocess
+import json,os,platform,zipfile,stat,uuid,subprocess
 from mocap.paths import ROOT
 from mocap.storage import atomic_json
 from mocap.pear.alignment_support import identity,base_identity,configuration
+
+LINUX_KORNIA_RS = {
+    'x86_64': {
+        'url': 'https://files.pythonhosted.org/packages/e9/af/459207ad974d4b0540ff949d0fe2f6197eca905dc4db15b58a230ad5c902/kornia_rs-0.1.9-cp310-cp310-manylinux_2_17_x86_64.manylinux2014_x86_64.whl',
+        'filename': 'kornia_rs-0.1.9-cp310-cp310-manylinux_2_17_x86_64.manylinux2014_x86_64.whl',
+        'bytes': 2759368,
+        'sha256': 'ba36918487a6c9f3b8914562fa94011b82fc4fa822b626763babaf3669aaece1',
+    },
+    'aarch64': {
+        'url': 'https://files.pythonhosted.org/packages/e6/49/e8c3865c856c3e95d7b97d8070e14c685fc2eaea9d22787da3a94e6f6d35/kornia_rs-0.1.9-cp310-cp310-manylinux_2_17_aarch64.manylinux2014_aarch64.whl',
+        'filename': 'kornia_rs-0.1.9-cp310-cp310-manylinux_2_17_aarch64.manylinux2014_aarch64.whl',
+        'bytes': 2487276,
+        'sha256': 'd545c3f323d37745228681a71b577e88468d54b965e2194c0e346bb0a969c5f3',
+    },
+}
 
 def prepare(cache=None):
     from tools.support_components import download
@@ -11,6 +26,10 @@ def prepare(cache=None):
         current=configuration();print('Keeping verified PEAR camera alignment support.',flush=True);return current
     except (OSError,ValueError,KeyError,TypeError):pass
     lock=json.loads((ROOT/'installer/pear-alignment.json').read_text('utf8'))
+    if os.name != 'nt':
+        arch = platform.machine().lower()
+        arch_key = 'aarch64' if arch in ('aarch64', 'arm64') else 'x86_64'
+        lock = dict(lock, sources=dict(lock['sources'], kornia_rs=LINUX_KORNIA_RS[arch_key]))
     base=base_identity()
     cache=Path(cache) if cache else ROOT/'.setup/pear-downloads';cache.mkdir(parents=True,exist_ok=True)
     folder=ROOT/'runtime_pear'/('alignment-'+identity()[:16]+'-'+uuid.uuid4().hex[:8])
@@ -31,8 +50,13 @@ def prepare(cache=None):
                     if not p.parts or (p.parts[0]!='geocalib' and p.name not in ('LICENSE','NOTICE','LICENSE-WEIGHTS')):continue
                     if p.name in ('LICENSE','NOTICE','LICENSE-WEIGHTS'):p=Path('licenses/geocalib')/p
                 target=folder/p;target.parent.mkdir(parents=True,exist_ok=True);target.write_bytes(z.read(info))
+    rt_py=ROOT/('runtime/python.exe' if os.name=='nt' else 'runtime/bin/python')
+    env=os.environ.copy()
+    if os.name!='nt' and Path('/dev/dxg').exists() and Path('/usr/lib/wsl/lib').is_dir():
+        parts=[p for p in env.get('LD_LIBRARY_PATH','').split(':') if p]
+        if '/usr/lib/wsl/lib' not in parts:env['LD_LIBRARY_PATH']=':'.join(['/usr/lib/wsl/lib',*parts])
     code='import sys;sys.path.insert(0,'+repr(str(ROOT))+');from mocap.runtime_registry import activate;activate('+repr(str(ROOT))+',"flow");sys.path.insert(0,'+repr(str(folder))+');import torch,kornia,kornia_rs;from geocalib import GeoCalib;assert kornia.__version__=="0.7.4";assert torch.cuda.is_available();print("PEAR camera alignment imports verified")'
-    subprocess.run([str(ROOT/'runtime/python.exe'),'-I','-X','utf8','-B','-c',code],check=True,timeout=180)
+    subprocess.run([str(rt_py),'-I','-X','utf8','-B','-c',code],env=env,check=True,timeout=180)
     if base_identity()!=base:raise RuntimeError('Camera alignment base runtime changed during setup; retry install.cmd.')
     atomic_json(folder/'PROVENANCE.json',lock)
     files={p.relative_to(folder).as_posix():[p.stat().st_size,p.stat().st_mtime_ns] for p in folder.rglob('*') if p.is_file()}

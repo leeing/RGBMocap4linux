@@ -14,7 +14,7 @@ def inventory(folder):
     result={};folder=Path(folder).resolve()
     for p in folder.rglob('*'):
         if not p.is_file() or '__pycache__' in p.parts:continue
-        if p.suffix not in ('.py','.pyd','.dll','.json') and p.name not in ('LICENSE','3rd-party-licenses.txt'):continue
+        if p.suffix not in ('.py','.pyd','.dll','.so','.json') and '.so.' not in p.name and p.name not in ('LICENSE','3rd-party-licenses.txt'):continue
         if not p.resolve().is_relative_to(folder):raise ValueError('Invalid camera support file path.')
         result[p.relative_to(folder).as_posix()]=sha256(p)
         if len(result)>2048:raise ValueError('Camera support inventory exceeds its limit.')

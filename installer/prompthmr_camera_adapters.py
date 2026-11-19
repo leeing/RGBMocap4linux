@@ -37,9 +37,13 @@ from pathlib import Path
 import os
 S=Path(__file__).resolve().parent
 os.chdir(S)
-args={'cxx':['/O2','/MD','/GL-','/wd4819'], 'nvcc':['-O2','-Xcompiler=/MD','-Xcompiler=/GL-']}
+if os.name == 'nt':
+    args={'cxx':['/O2','/MD','/GL-','/wd4819'], 'nvcc':['-O2','-Xcompiler=/MD','-Xcompiler=/GL-']}
+else:
+    args={'cxx':['-O3','-std=c++17'], 'nvcc':['-O3']}
 extensions=[CUDAExtension('lietorch_backends',include_dirs=[str(S/'thirdparty/lietorch/lietorch/include'),str(S/'thirdparty/eigen')],sources=['thirdparty/lietorch/lietorch/src/'+n for n in ('lietorch.cpp','lietorch_gpu.cu','lietorch_cpu.cpp')],extra_compile_args=args),
 CUDAExtension('droid_backends_intr',include_dirs=[str(S/'thirdparty/eigen')],sources=['src/'+n for n in ('droid.cpp','droid_kernels.cu','correlation_kernels.cu','altcorr_kernel.cu')],extra_compile_args=args)]
-for e in extensions:e.library_dirs.append(str(S/'torch-libs'))
+if os.name == 'nt':
+    for e in extensions:e.library_dirs.append(str(S/'torch-libs'))
 setup(name='rgbmocap-prompthmr-camera',version='0.1',ext_modules=extensions,cmdclass={'build_ext':BuildExtension})
 ''',encoding='utf8')

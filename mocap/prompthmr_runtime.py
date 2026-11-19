@@ -1,7 +1,8 @@
 """Optional pinned PromptHMR runtime; no implicit package or model downloads."""
 from pathlib import Path
-import json,sys,subprocess
+import json,os,sys,subprocess
 from .paths import ROOT
+from .platform_paths import runtime_python
 from .storage import atomic_json,sha256
 
 PACKAGES={'torch':'2.7.1+cu128','torchvision':'0.22.1+cu128','numpy':'1.26.4','timm':'0.9.0','smplx':'0.1.28'}
@@ -37,7 +38,8 @@ def configuration(root=ROOT):
 def configure(folder,managed_id,root=ROOT):
     folder=Path(folder).resolve()
     info=json.loads((folder/'verification.json').read_text(encoding='utf8'))
-    cfg=dict(version=1,python=str(folder/'python.exe'),engine=str(folder/'engine'),license_reviewed=True,
+    py=runtime_python(folder)
+    cfg=dict(version=1,python=str(py),engine=str(folder/'engine'),license_reviewed=True,
              managed_id=managed_id,compute_capability=info['compute_capability'],packages=PACKAGES,
              engine_files=snapshot(folder/'engine'))
     atomic_json(Path(root)/'.setup/prompthmr-runtime.json',cfg)
@@ -47,7 +49,13 @@ def configure(folder,managed_id,root=ROOT):
 def activate():
     import importlib.metadata as metadata
     cfg=configuration()
-    if Path(sys.executable).resolve()!=Path(cfg['python']).resolve() or sys.version_info[:2]!=(3,11):
+    cfg_py=Path(cfg['python'])
+    if os.name == 'nt':
+        same_env=Path(sys.executable).resolve()==cfg_py.resolve()
+    else:
+        env_root=cfg_py.parent.parent if cfg_py.parent.name=='bin' else cfg_py.parent
+        same_env=(Path(sys.prefix).resolve()==env_root.resolve() or Path(sys.executable).resolve()==cfg_py.resolve())
+    if not same_env or sys.version_info[:2]!=(3,11):
         raise RuntimeError('PromptHMR must run in its separate Python 3.11 environment.')
     for name,version in PACKAGES.items():
         if metadata.version(name)!=version:raise RuntimeError('Unsupported PromptHMR '+name+' version. Run Setup_PromptHMR.cmd.')

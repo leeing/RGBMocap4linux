@@ -22,7 +22,7 @@ def inventory(root, target):
     folder = root / target
     if not folder.is_dir():
         raise ValueError('Runtime directory is missing: ' + target)
-    if folder.is_symlink() or getattr(folder.lstat(), 'st_file_attributes', 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+    if folder.is_symlink() or getattr(folder.lstat(), 'st_file_attributes', 0) & getattr(stat, 'FILE_ATTRIBUTE_REPARSE_POINT', 0):
         raise ValueError('Runtime directory is a link: ' + target)
     rows = {}
     def unreadable(exc):
@@ -32,9 +32,12 @@ def inventory(root, target):
         for name in [*dirs, *files]:
             path = base / name
             info = path.lstat()
-            if path.is_symlink() or getattr(info, 'st_file_attributes', 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
-                raise ValueError('Runtime inventory contains a link: ' + target)
-        dirs[:] = sorted(name for name in dirs if name != '__pycache__')
+            if os.name == 'nt':
+                if path.is_symlink() or getattr(info, 'st_file_attributes', 0) & getattr(stat, 'FILE_ATTRIBUTE_REPARSE_POINT', 0):
+                    raise ValueError('Runtime inventory contains a link: ' + target)
+            elif path.is_symlink() and not path.exists():
+                raise ValueError('Runtime inventory contains a broken link: ' + target)
+        dirs[:] = sorted(name for name in dirs if name != '__pycache__' and not (base / name).is_symlink())
         for name in sorted(files):
             path = base / name
             if path.suffix.lower() in ('.pyc', '.pyo'):

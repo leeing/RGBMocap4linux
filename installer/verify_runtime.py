@@ -1,17 +1,25 @@
 """Verify an installed group, its RECORD payloads and actual import precedence."""
-import base64, hashlib, importlib.metadata as metadata, importlib.util, json, sys
+import base64, hashlib, importlib.metadata as metadata, importlib.util, json, os, sys
 from pathlib import Path
+
+SKIP_POSIX_PACKAGES = {'win32-setctime', 'win32_setctime', 'pywin32', 'pywinpty'}
 
 root=Path(sys.argv[1]).resolve();group=json.loads(Path(sys.argv[2]).read_text(encoding='utf8'));registry=Path(sys.argv[3])
 spec=importlib.util.spec_from_file_location('runtime_registry',registry)
 module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)
 base_root=root
-if group.get('base') and not (root/'runtime/python.exe').is_file(): base_root=Path(sys.argv[4])
+rt_py = root / ('runtime/python.exe' if os.name == 'nt' else 'runtime/bin/python')
+if group.get('base') and not rt_py.is_file(): base_root=Path(sys.argv[4])
 report=module.activate(root,group['key'],base_root)
-folder=root/group['target'];site=folder/'Lib/site-packages' if not group.get('base') and group['key'] in {'shared','exmr'} else folder
+folder=root/group['target']
+if not group.get('base') and group['key'] in {'shared','exmr'}:
+    site = (folder/'Lib/site-packages') if os.name == 'nt' else (folder/f"lib/python{'.'.join(group['python'].split('.')[:2])}/site-packages")
+else:
+    site = folder
 distributions={d.metadata['Name'].lower().replace('_','-'):d for d in metadata.distributions(path=[str(site)])}
 checked=0
 for p in group['packages']:
+    if os.name != 'nt' and p['name'] in SKIP_POSIX_PACKAGES: continue
     dist=distributions.get(p['name'])
     if dist is None or dist.version!=p['version']: raise RuntimeError('Missing/wrong package: '+p['name'])
     if not dist.files: raise RuntimeError('Missing RECORD: '+p['name'])

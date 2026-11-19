@@ -16,6 +16,7 @@ if(NOT pybind11_FOUND)
         pybind11
         GIT_REPOSITORY https://github.com/pybind/pybind11.git
         GIT_TAG v2.11.1
+        GIT_SHALLOW TRUE
     )
     FetchContent_MakeAvailable(pybind11)
 endif()
@@ -29,6 +30,7 @@ if(NOT Eigen3_FOUND)
         Eigen
         GIT_REPOSITORY https://gitlab.com/libeigen/eigen.git
         GIT_TAG 3.4.0
+        GIT_SHALLOW TRUE
     )
     set(EIGEN_BUILD_DOC OFF CACHE BOOL "" FORCE)
     set(BUILD_TESTING OFF CACHE BOOL "" FORCE)
@@ -75,8 +77,11 @@ if(MSVC)
     target_compile_options(motion_correction_cpp_base PRIVATE /W4 /arch:AVX)
 else()
     # GCC/Clang flags (also applies to MinGW on Windows)
-    # Enable SSE4.1 and AVX instructions for SIMD operations
-    target_compile_options(motion_correction_cpp_base PRIVATE -Wall -Wextra -msse4.1 -mavx)
+    target_compile_options(motion_correction_cpp_base PRIVATE -Wall -Wextra)
+    if(CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64")
+        # Enable SSE4.1 and AVX instructions for SIMD operations
+        target_compile_options(motion_correction_cpp_base PUBLIC -msse4.1 -mavx)
+    endif()
 endif()
 
 # Python bindings

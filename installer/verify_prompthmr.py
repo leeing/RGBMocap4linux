@@ -3,13 +3,18 @@ from pathlib import Path
 import argparse,base64,hashlib,importlib.metadata as metadata,json,sys
 
 
+SKIP_POSIX_PACKAGES = {'win32-setctime', 'win32_setctime', 'pywin32', 'pywinpty'}
+
+
 def verify(lock):
     if sys.version.split()[0]!=lock['python']:raise RuntimeError('PromptHMR Python version mismatch.')
-    for row in lock['packages']:
+    import os
+    active_packages = [r for r in lock['packages'] if not (os.name != 'nt' and r['name'] in SKIP_POSIX_PACKAGES)]
+    for row in active_packages:
         if metadata.version(row['name'])!=row['version']:raise RuntimeError('PromptHMR dependency mismatch: '+row['name'])
     import torch,numpy,scipy,smplx,timm,torchvision,sam2,mmcv,mmengine,joblib,chumpy,xformers
-    import os
-    folder=Path(sys.executable).parent/'engine'
+    exe_dir=Path(sys.executable).parent
+    folder=exe_dir/'engine' if (exe_dir/'engine').is_dir() else exe_dir.parent/'engine'
     sys.path.insert(0,str(folder));os.chdir(folder)
     from pipeline import Pipeline
     from detectron2.config import get_cfg
@@ -25,7 +30,7 @@ def verify(lock):
     q=torch.rand(1,2,32,16,device='cuda');a=torch.nn.functional.scaled_dot_product_attention(q,q,q)
     if not torch.isfinite(a).all():raise RuntimeError('Native attention verification failed.')
     count=0
-    for name in [r['name'] for r in lock['packages']]+['SAM-2','chumpy']:
+    for name in [r['name'] for r in active_packages]+['SAM-2','chumpy']:
         dist=metadata.distribution(name)
         for entry in dist.files or []:
             if not entry.hash or entry.hash.mode!='sha256' or Path(entry).suffix.lower() in ('.pyc','.lib','.exp','.pdb','.obj','.o','.a','.ilk'):continue

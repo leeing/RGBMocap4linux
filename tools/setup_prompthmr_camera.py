@@ -31,45 +31,74 @@ def setup(root=ROOT):
         try:
             source=folder/'source';source.mkdir();out=folder/'support';out.mkdir()
             for name,spec in lock['sources'].items():
-                archive=download(cache,name+'-'+spec['commit'],spec)
-                extract_source(archive,spec,source/'thirdparty'/name)
+                try:
+                    archive=download(cache,name+'-'+spec['commit'],spec)
+                    extract_source(archive,spec,source/'thirdparty'/name)
+                except urllib.error.HTTPError as exc:
+                    if exc.code==403 and 'gitlab.com/' in spec['url'] and '/-/archive/' in spec['url']:
+                        import subprocess
+                        repo_url=spec['url'].split('/-/archive/',1)[0]+'.git'
+                        dest_dir=source/'thirdparty'/name
+                        dest_dir.mkdir(parents=True,exist_ok=True)
+                        print(f'GitLab archive returned HTTP 403; fetching pinned commit {spec["commit"][:12]} via git...',flush=True)
+                        subprocess.run(['git','init','-q'],cwd=dest_dir,check=True)
+                        subprocess.run(['git','fetch','--depth','1',repo_url,spec['commit']],cwd=dest_dir,check=True)
+                        subprocess.run(['git','checkout','-q','FETCH_HEAD'],cwd=dest_dir,check=True)
+                        shutil.rmtree(dest_dir/'.git',ignore_errors=True)
+                    else:
+                        raise
             from installer.prompthmr_camera_adapters import prepare
             prepare(source,Path(base['engine']))
-            # Restore only link libraries from the already pinned Torch archive.
             base_lock=json.loads((root/'installer/prompthmr-runtime-lock.json').read_text(encoding='utf8'))
-            wheel=fetch_package(next(p for p in base_lock['packages'] if p['name']=='torch'),root/'.setup/prompthmr-downloads')
-            libs=source/'torch-libs';libs.mkdir()
-            with zipfile.ZipFile(wheel) as z:
-                for name in z.namelist():
-                    if name.startswith('torch/lib/') and name.endswith('.lib'):(libs/Path(name).name).write_bytes(z.read(name))
-            uv=root/'.setup/bootstrap-git/uv.exe'
-            try:python_lib=engine.python_home(root,base_lock['python'])/'libs/python311.lib'
-            except (OSError,ValueError,RuntimeError):python_lib=None
-            if python_lib is None or not python_lib.is_file():
-                run([uv,'python','install',base_lock['python'],'--install-dir',root/'.setup/python','--no-bin','--no-registry','--no-config'],root/'.setup/logs/prompthmr-camera-python.log')
-            shutil.copy2(engine.python_home(root,base_lock['python'])/'libs/python311.lib',libs/'python311.lib')
-            spec=lock['scatter'];archive=cache/spec['filename']
-            if not archive.exists() or archive.stat().st_size!=spec['bytes'] or engine.sha(archive)!=spec['sha256']:
-                part=archive.with_suffix('.partial')
-                try:
-                    with urllib.request.urlopen(spec['url'],timeout=120) as f,part.open('wb') as stream:shutil.copyfileobj(f,stream,1024**2)
-                    if part.stat().st_size!=spec['bytes'] or engine.sha(part)!=spec['sha256']:raise ValueError('Scatter package verification failed.')
-                    os.replace(part,archive)
-                finally:part.unlink(missing_ok=True)
-            with zipfile.ZipFile(archive) as z:
-                for member in z.infolist():
-                    name=Path(member.filename)
-                    if name.is_absolute() or '..' in name.parts or ':' in member.filename or '\\' in member.filename:raise ValueError('Invalid camera package member.')
-                    if not member.is_dir():
-                        target=out/name;target.parent.mkdir(parents=True,exist_ok=True);target.write_bytes(z.read(member))
+            uv=engine.find_uv_binary(root, base_lock)
             cap='.'.join(map(str,base['compute_capability']))
-            build=folder/'build.cmd';build.write_text('\n'.join([
-                '@echo off','setlocal DisableDelayedExpansion','chcp 65001 >nul','call '+quoted(vc),'if errorlevel 1 exit /b 1',
-                'set "CUDA_HOME='+str(cuda).replace('%','%%')+'"','set "PATH='+str(cuda/'bin').replace('%','%%')+';%PATH%"',
-                'set "VSLANG=1033"','set "MAX_JOBS=2"','set "DISTUTILS_USE_SDK=1"','set "MSSdk=1"','set "TORCH_CUDA_ARCH_LIST='+cap+'"',
-                ' '.join(quoted(x) for x in [py,'-I','-X','utf8',source/'setup_windows.py','build_ext','--build-lib',out,'--build-temp',folder/'build']),
-                'exit /b %errorlevel%'])+'\n',encoding='utf8')
-            run([os.environ.get('COMSPEC','cmd.exe'),'/d','/c',build],root/'.setup/logs/prompthmr-camera-build.log')
+            if os.name == 'nt':
+                # Restore only link libraries from the already pinned Torch archive.
+                wheel=fetch_package(next(p for p in base_lock['packages'] if p['name']=='torch'),root/'.setup/prompthmr-downloads')
+                libs=source/'torch-libs';libs.mkdir()
+                with zipfile.ZipFile(wheel) as z:
+                    for name in z.namelist():
+                        if name.startswith('torch/lib/') and name.endswith('.lib'):(libs/Path(name).name).write_bytes(z.read(name))
+                try:python_lib=engine.python_home(root,base_lock['python'])/'libs/python311.lib'
+                except (OSError,ValueError,RuntimeError):python_lib=None
+                if python_lib is None or not python_lib.is_file():
+                    run([uv,'python','install',base_lock['python'],'--install-dir',root/'.setup/python','--no-bin','--no-registry','--no-config'],root/'.setup/logs/prompthmr-camera-python.log')
+                shutil.copy2(engine.python_home(root,base_lock['python'])/'libs/python311.lib',libs/'python311.lib')
+                spec=lock['scatter'];archive=cache/spec['filename']
+                if not archive.exists() or archive.stat().st_size!=spec['bytes'] or engine.sha(archive)!=spec['sha256']:
+                    part=archive.with_suffix('.partial')
+                    try:
+                        with urllib.request.urlopen(spec['url'],timeout=120) as f,part.open('wb') as stream:shutil.copyfileobj(f,stream,1024**2)
+                        if part.stat().st_size!=spec['bytes'] or engine.sha(part)!=spec['sha256']:raise ValueError('Scatter package verification failed.')
+                        os.replace(part,archive)
+                    finally:part.unlink(missing_ok=True)
+                with zipfile.ZipFile(archive) as z:
+                    for member in z.infolist():
+                        name=Path(member.filename)
+                        if name.is_absolute() or '..' in name.parts or ':' in member.filename or '\\' in member.filename:raise ValueError('Invalid camera package member.')
+                        if not member.is_dir():
+                            target=out/name;target.parent.mkdir(parents=True,exist_ok=True);target.write_bytes(z.read(member))
+                build=folder/'build.cmd';build.write_text('\n'.join([
+                    '@echo off','setlocal DisableDelayedExpansion','chcp 65001 >nul','call '+quoted(vc),'if errorlevel 1 exit /b 1',
+                    'set "CUDA_HOME='+str(cuda).replace('%','%%')+'"','set "PATH='+str(cuda/'bin').replace('%','%%')+';%PATH%"',
+                    'set "VSLANG=1033"','set "MAX_JOBS=2"','set "DISTUTILS_USE_SDK=1"','set "MSSdk=1"','set "TORCH_CUDA_ARCH_LIST='+cap+'"',
+                    ' '.join(quoted(x) for x in [py,'-I','-X','utf8',source/'setup_windows.py','build_ext','--build-lib',out,'--build-temp',folder/'build']),
+                    'exit /b %errorlevel%'])+'\n',encoding='utf8')
+                run([os.environ.get('COMSPEC','cmd.exe'),'/d','/c',build],root/'.setup/logs/prompthmr-camera-build.log')
+            else:
+                import shlex
+                build=folder/'build.sh';build.write_text('\n'.join([
+                    '#!/usr/bin/env bash','set -euo pipefail',
+                    f'export CUDA_HOME={shlex.quote(str(cuda))}',
+                    f'export PATH={shlex.quote(str(cuda / "bin"))}:"$PATH"',
+                    f'export CXX={shlex.quote(str(vc))}',
+                    f'export TORCH_CUDA_ARCH_LIST={shlex.quote(cap)}',
+                    'export MAX_JOBS=4','export FORCE_CUDA=1',
+                    ' '.join(shlex.quote(str(x)) for x in [uv,'pip','install','--python',py,'--target',out,'--no-deps','--no-build-isolation',
+                        '--find-links','https://data.pyg.org/whl/torch-2.7.0+cu128.html','torch-scatter']),
+                    ' '.join(shlex.quote(str(x)) for x in [py,'-I','-X','utf8',source/'setup_windows.py','build_ext','--build-lib',out,'--build-temp',folder/'build']),
+                ])+'\n',encoding='utf8')
+                run(['bash',str(build)],root/'.setup/logs/prompthmr-camera-build.log')
             shutil.copytree(source/'thirdparty/lietorch/lietorch',out/'lietorch',ignore=shutil.ignore_patterns('src','include'))
             shutil.copytree(source/'droid_slam',out/'droid_slam')
             shutil.copy2(source/'masked_droid_slam.py',out/'masked_droid_slam.py')

@@ -1,6 +1,7 @@
 """Install a pinned, optional SAM overlay without changing base packages."""
 
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -22,6 +23,27 @@ PACKAGES = (
     'pycocotools==2.0.11 --hash=sha256:ffe806ce535f5996445188f9a35643791dc54beabc61bd81e2b03367356d604f',
 )
 
+PACKAGES_POSIX = (
+    'timm==1.0.30',
+    'ftfy==6.1.1',
+    'regex==2026.9.29',
+    'wcwidth==0.9.4',
+    'pycocotools==2.0.11',
+)
+
+
+def _exmr_python():
+    return ROOT / ('runtime_exmr/python.exe' if os.name == 'nt' else 'runtime_exmr/bin/python')
+
+
+def _subproc_env():
+    env = dict(os.environ, PIP_CONFIG_FILE=os.devnull)
+    if os.name != 'nt' and Path('/dev/dxg').exists() and Path('/usr/lib/wsl/lib').is_dir():
+        parts = [p for p in env.get('LD_LIBRARY_PATH', '').split(':') if p]
+        if '/usr/lib/wsl/lib' not in parts:
+            env['LD_LIBRARY_PATH'] = ':'.join(['/usr/lib/wsl/lib', *parts])
+    return env
+
 
 def verify(folder):
     code = r'''
@@ -39,12 +61,18 @@ x = torch.randn((1, 4, 32, 32), device="cuda", dtype=torch.bfloat16)
 assert F.scaled_dot_product_attention(x, x, x).isfinite().all().item()
 assert Path(model_builder.__file__).is_relative_to(Path(sys.argv[1]))
 '''
-    subprocess.run([sys.executable, '-I', '-X', 'utf8', '-B', '-c', code, str(folder), str(ROOT)],
-                   check=True, timeout=180)
+    subprocess.run([str(_exmr_python()), '-I', '-X', 'utf8', '-B', '-c', code, str(folder), str(ROOT)],
+                   env=_subproc_env(), check=True, timeout=180)
 
 
 def install():
-    import os
+    exmr_py = _exmr_python()
+    if not exmr_py.is_file():
+        raise RuntimeError('Run install.cmd first.' if os.name == 'nt' else 'Run ./install_linux.sh first.')
+    if os.name != 'nt' and Path(sys.prefix).resolve() != (ROOT / 'runtime_exmr').resolve():
+        subprocess.run([str(exmr_py), '-I', '-X', 'utf8', '-B', str(Path(__file__).resolve()), '--in-exmr'],
+                       env=_subproc_env(), check=True)
+        return
     from mocap.runtime_registry import activate
     activate(ROOT, 'exmr')
     try:
@@ -55,6 +83,7 @@ def install():
         verify(existing)
         print('Verified SAM 3.1 runtime retained.')
         return
+    (ROOT / '.setup').mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix='.sam31-', dir=ROOT / '.setup') as name:
         stage = Path(name)
         overlay = stage / 'overlay'
@@ -68,13 +97,20 @@ def install():
         if fetched != REVISION:
             raise RuntimeError('Unexpected SAM 3.1 source revision.')
         subprocess.run([*git, 'checkout', '--detach', REVISION], check=True, timeout=60)
-        requirements = stage / 'requirements.txt'
-        requirements.write_text('\n'.join(PACKAGES) + '\n', encoding='utf-8')
-        env = dict(os.environ, PIP_CONFIG_FILE=os.devnull)
-        subprocess.run([sys.executable, '-I', '-m', 'pip', '--isolated', '--disable-pip-version-check', 'install',
-                        '--no-deps', '--no-cache-dir', '--require-hashes', '--only-binary=:all:',
-                        '--index-url', 'https://pypi.org/simple', '--target', str(overlay),
-                        '-r', str(requirements)], check=True, env=env, timeout=300)
+        env = _subproc_env()
+        if os.name == 'nt':
+            requirements = stage / 'requirements.txt'
+            requirements.write_text('\n'.join(PACKAGES) + '\n', encoding='utf-8')
+            subprocess.run([sys.executable, '-I', '-m', 'pip', '--isolated', '--disable-pip-version-check', 'install',
+                            '--no-deps', '--no-cache-dir', '--require-hashes', '--only-binary=:all:',
+                            '--index-url', 'https://pypi.org/simple', '--target', str(overlay),
+                            '-r', str(requirements)], check=True, env=env, timeout=300)
+        else:
+            from installer import engine
+            uv = engine.find_uv_binary(ROOT)
+            subprocess.run([str(uv), 'pip', 'install', '--python', str(exmr_py), '--no-deps', '--no-cache',
+                            '--only-binary', ':all:', '--index-url', 'https://pypi.org/simple',
+                            '--target', str(overlay), *PACKAGES_POSIX], check=True, env=env, timeout=300)
         shutil.copytree(checkout / 'sam3', overlay / 'sam3')
         shutil.copy2(checkout / 'LICENSE', overlay / 'SAM_LICENSE')
         verify(overlay)
@@ -96,7 +132,10 @@ def install():
 
 if __name__ == '__main__':
     try:
-        with app_lock(ROOT):
+        if '--in-exmr' in sys.argv:
             install()
+        else:
+            with app_lock(ROOT):
+                install()
     except (OSError, RuntimeError, subprocess.SubprocessError) as error:
         raise SystemExit(f'SAM 3.1 setup failed: {error}')

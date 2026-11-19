@@ -22,16 +22,36 @@ class CameraScan:
             devices=[dict(name=d.description(),id=bytes(d.id()).hex(),mf_index=i) for i,d in enumerate(QMediaDevices.videoInputs())]
         except (ImportError,RuntimeError):pass
         try:
-            from .paths import ROOT
+            import os
             if self.cancelled.is_set():return
-            self.process=subprocess.Popen([str(ROOT/'tools/bin/ffmpeg.exe'),'-hide_banner','-list_devices','true','-f','dshow','-i','dummy'],stdout=subprocess.PIPE,stderr=subprocess.PIPE,creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
-            if self.cancelled.is_set():self.cancel()
-            _,error=self.process.communicate(timeout=8)
-            names=re.findall(r'"([^"\r\n]+)" \(video\)',error.decode('utf8',errors='replace'))
-            for index,name in enumerate(names):
-                matches=[d for d in devices if d['name']==name and 'mf_index' in d]
-                if len(matches)==1 and names.count(name)==1:matches[0]['ds_index']=index
-                elif not matches:devices.append(dict(name=name,id='dshow:'+name+':'+str(index),ds_index=index))
+            if os.name == 'nt':
+                from .video import executable
+                from .platform_paths import no_window_flags
+                self.process=subprocess.Popen([executable('ffmpeg'),'-hide_banner','-list_devices','true','-f','dshow','-i','dummy'],stdout=subprocess.PIPE,stderr=subprocess.PIPE,creationflags=no_window_flags())
+                if self.cancelled.is_set():self.cancel()
+                _,error=self.process.communicate(timeout=8)
+                names=re.findall(r'"([^"\r\n]+)" \(video\)',error.decode('utf8',errors='replace'))
+                for index,name in enumerate(names):
+                    matches=[d for d in devices if d['name']==name and 'mf_index' in d]
+                    if len(matches)==1 and names.count(name)==1:matches[0]['ds_index']=index
+                    elif not matches:devices.append(dict(name=name,id='dshow:'+name+':'+str(index),ds_index=index))
+            else:
+                v4l_root=Path('/sys/class/video4linux')
+                if v4l_root.is_dir():
+                    for entry in sorted(v4l_root.glob('video*'),key=lambda p:int(re.sub(r'\D','',p.name) or 0)):
+                        match=re.fullmatch(r'video(\d+)',entry.name)
+                        if not match or not (Path('/dev')/entry.name).exists():continue
+                        idx_file=entry/'index'
+                        if idx_file.is_file():
+                            try:
+                                if int(idx_file.read_text(encoding='utf8').strip())!=0:continue
+                            except ValueError:pass
+                        num=int(match.group(1))
+                        try:name=(entry/'name').read_text(encoding='utf8',errors='replace').strip() or entry.name
+                        except OSError:name=entry.name
+                        matches=[d for d in devices if d['name']==name and 'v4l_index' not in d]
+                        if len(matches)==1:matches[0]['v4l_index']=num
+                        else:devices.append(dict(name=name,id=f'v4l2:/dev/{entry.name}',v4l_index=num))
         except (OSError,subprocess.TimeoutExpired):
             if self.process:
                 self.cancel();self.process.communicate()

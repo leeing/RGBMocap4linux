@@ -195,9 +195,10 @@ def run(project, cfg, emit):
                 report_path = Path(temporary) / 'report.json'
                 np.savez(plan, probes=probes, palms=palms)
                 arguments = [project, plan, solved, report_path]
+                from .platform_paths import no_window_flags
                 with subprocess.Popen(command(ROOT, 'gemx_contact_solve', arguments, frozen=True),
                                       stdout=subprocess.PIPE, stderr=subprocess.STDOUT, encoding='utf-8',
-                                      errors='replace', creationflags=subprocess.CREATE_NO_WINDOW) as child:
+                                      errors='replace', creationflags=no_window_flags()) as child:
                     for line in child.stdout:
                         print(line, end='', flush=True)
                     if child.wait():

@@ -137,11 +137,12 @@ def prepare(path, job):
             raise ValueError('Source video metadata changed since it was opened. Open the cameras again.')
         # Trim/resample on one common time grid; do not independently reset a
         # camera's start or stretch short footage to fill the other cameras.
+        from .platform_paths import no_window_flags
         vf=f"trim=start={job['start']:.9f}:end={job['end']:.9f},setpts=PTS-STARTPTS,fps=30,scale=w='min(1920,iw)':h='min(1080,ih)':force_original_aspect_ratio=decrease:force_divisible_by=2"
         subprocess.run([executable('ffmpeg'),'-hide_banner','-loglevel','error','-i',entry['path'],
             '-map','0:v:0','-an','-vf',vf,'-frames:v',str(n),'-fps_mode','cfr','-c:v','libx264',
             '-preset','fast','-crf','18','-pix_fmt','yuv420p','-threads','2',str(output)],
-            check=True,creationflags=0x08000000)
+            check=True,creationflags=no_window_flags())
         info=probe(output)
         if info['frames']!=n or abs(info['fps']-30)>.001:
             raise ValueError('Camera frame count differs from the common trim; synchronize or shorten the inputs.')

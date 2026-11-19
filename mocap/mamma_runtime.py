@@ -5,9 +5,11 @@ back to an unrelated application runtime or download models during inference.
 """
 from pathlib import Path
 import json
+import os
 import subprocess
 import sys
 from .paths import ROOT
+from .platform_paths import no_window_flags, runtime_python
 from .storage import atomic_json, sha256
 
 PACKAGES = {'torch': '2.7.1+cu128', 'numpy': '1.26.4', 'scipy': '1.17.1',
@@ -47,7 +49,14 @@ def command(stage, args):
 def activate():
     import importlib.metadata as metadata
     cfg = configuration()
-    if Path(sys.executable).resolve() != Path(cfg['python']).resolve() or sys.version_info[:2] != (3, 11):
+    cfg_py = Path(cfg['python'])
+    if os.name == 'nt':
+        same_env = Path(sys.executable).resolve() == cfg_py.resolve()
+    else:
+        env_root = cfg_py.parent.parent if cfg_py.parent.name == 'bin' else cfg_py.parent
+        same_env = (Path(sys.prefix).resolve() == env_root.resolve()
+                    or Path(sys.executable).resolve() == cfg_py.resolve())
+    if not same_env or sys.version_info[:2] != (3, 11):
         raise RuntimeError('MAMMA must run in its separately configured Python 3.11 environment.')
     for name, version in PACKAGES.items():
         if metadata.version(name) != version:
@@ -80,7 +89,13 @@ def verify_engine(cfg):
 
 
 def configure(python, engine, root=ROOT, managed_id=None):
-    python, engine = Path(python).resolve(), Path(engine).resolve()
+    python_path = Path(python)
+    if python_path.is_dir():
+        python_path = runtime_python(python_path)
+    elif os.name != 'nt' and not python_path.is_file() and python_path.name == 'python.exe':
+        python_path = runtime_python(python_path.parent)
+    python = python_path.resolve() if os.name == 'nt' else Path(os.path.abspath(python_path))
+    engine = Path(engine).resolve()
     for name in ENGINE_FILES:
         if not (engine/name).is_file():
             raise ValueError('Missing validated Windows engine component: '+name)
@@ -89,7 +104,7 @@ def configure(python, engine, root=ROOT, managed_id=None):
             'import torch,numpy,scipy,smplx,timm,torchvision,sam2,pytorch_sdf,open_clip;'
             'print(json.dumps(dict(python=list(sys.version_info[:3]),packages={n:m.version(n) for n in '+repr(list(PACKAGES))+'},cuda=torch.cuda.is_available(),compute_capability=list(torch.cuda.get_device_capability()) if torch.cuda.is_available() else None)))')
     result = subprocess.run([str(python), '-I','-X','utf8', '-c', code], capture_output=True, text=True,
-                            encoding='utf-8', errors='replace', timeout=120, creationflags=0x08000000)
+                            encoding='utf-8', errors='replace', timeout=120, creationflags=no_window_flags())
     if result.returncode:
         raise RuntimeError('MAMMA runtime import check failed:\n'+result.stderr[-4000:])
     checked = json.loads(result.stdout.strip().splitlines()[-1])

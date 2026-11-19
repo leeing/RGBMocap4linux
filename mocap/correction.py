@@ -24,11 +24,28 @@ HALO_SECONDS = 4.0
 
 
 def backend():
+    import importlib.machinery
     from .paths import ROOT
     folder=ROOT/'third_party/KimodoMotionCorrection/bin'
-    files=list(folder.glob('_motion_correction*.pyd'))
-    if not files:raise RuntimeError('Motion Correction runtime is missing. Reinstall or rebuild the app.')
-    spec=importlib.util.spec_from_file_location('_motion_correction',files[0])
+    chosen=None
+    for suffix in importlib.machinery.EXTENSION_SUFFIXES:
+        candidate=folder/f'_motion_correction{suffix}'
+        if candidate.is_file():
+            chosen=candidate
+            break
+    if chosen is None:
+        patterns=('_motion_correction*.pyd',) if os.name=='nt' else ('_motion_correction*.so','_motion_correction*.pyd')
+        files=[f for p in patterns for f in sorted(folder.glob(p)) if f.is_file()]
+        for suffix in importlib.machinery.EXTENSION_SUFFIXES:
+            if suffix in ('.so','.pyd'):
+                matches=[f for f in files if f.name.endswith(suffix) and '.cpython-' not in f.name and '.cp3' not in f.name]
+            else:
+                matches=[f for f in files if f.name.endswith(suffix)]
+            if matches:
+                chosen=matches[0]
+                break
+    if chosen is None:raise RuntimeError('Motion Correction runtime is missing. Reinstall or rebuild the app.')
+    spec=importlib.util.spec_from_file_location('_motion_correction',chosen)
     module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)
     return module
 

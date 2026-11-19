@@ -2,12 +2,14 @@
 import hashlib
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
 from urllib.request import urlopen
 
 from .paths import HOME, ROOT
+from .platform_paths import no_window_flags, runtime_python
 
 MODEL = ('https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task',
          '64184e229b263107bc2b804c6625db1341ff2bb731874b0bcc2fe6544e0bc9ff')
@@ -20,10 +22,18 @@ def sha(data):
     return hashlib.sha256(data).hexdigest()
 
 
+def _find_uv():
+    for candidate in (ROOT / '.setup/bootstrap-git/uv', shutil.which('uv'), Path.home() / '.local/bin/uv'):
+        if candidate and Path(candidate).is_file():
+            return str(candidate)
+    return None
+
+
 def command(args):
-    python = ROOT / 'runtime_exmr/python.exe'
+    python = runtime_python(ROOT / 'runtime_exmr')
     if not python.is_file():
-        raise RuntimeError('Run install.cmd to prepare the base runtime for Track Face.')
+        cmd = 'install.cmd' if os.name == 'nt' else './install_linux.sh'
+        raise RuntimeError(f'Run {cmd} to prepare the base runtime for Track Face.')
     return [str(python), '-B', '-I', '-X', 'utf8', '-u', str(ROOT/'face_worker_boot.py'), *map(str, args)]
 
 
@@ -42,11 +52,28 @@ def setup(emit):
         with TemporaryDirectory(prefix='prepare-', dir=base) as term:
             staging = Path(term)/'runtime'
             staging.mkdir()
-            subprocess.run([sys.executable, '-B', '-I', '-m', 'pip', 'install',
-                '--disable-pip-version-check', '--no-input', '--no-cache-dir', '--only-binary=:all:',
-                '--index-url', 'https://pypi.org/simple', '--require-hashes',
-                '--target', str(staging/'packages'), '-r', str(LOCK)], check=True,
-                creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+            if os.name == 'nt':
+                subprocess.run([sys.executable, '-B', '-I', '-m', 'pip', 'install',
+                    '--disable-pip-version-check', '--no-input', '--no-cache-dir', '--only-binary=:all:',
+                    '--index-url', 'https://pypi.org/simple', '--require-hashes',
+                    '--target', str(staging/'packages'), '-r', str(LOCK)], check=True,
+                    creationflags=no_window_flags())
+            else:
+                pins = [line.split()[0] for line in LOCK.read_text(encoding='utf-8').splitlines()
+                        if line.strip() and not line.lstrip().startswith('#')]
+                pins_file = Path(term) / 'face-linux.txt'
+                pins_file.write_text('\n'.join(pins) + '\n', encoding='utf-8')
+                uv = _find_uv()
+                if uv:
+                    subprocess.run([uv, 'pip', 'install', '--python', sys.executable,
+                        '--no-deps', '--no-cache', '--only-binary', ':all:',
+                        '--index-url', 'https://pypi.org/simple',
+                        '--target', str(staging/'packages'), '-r', str(pins_file)], check=True)
+                else:
+                    subprocess.run([sys.executable, '-B', '-I', '-m', 'pip', 'install',
+                        '--disable-pip-version-check', '--no-input', '--no-cache-dir', '--no-deps',
+                        '--only-binary=:all:', '--index-url', 'https://pypi.org/simple',
+                        '--target', str(staging/'packages'), '-r', str(pins_file)], check=True)
             for name, (url, expected) in [('face_landmarker.task', MODEL), ('canonical.obj', CANONICAL)]:
                 with urlopen(url, timeout=40) as response:
                     data = response.read(8*1024**2)

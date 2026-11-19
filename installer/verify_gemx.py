@@ -11,6 +11,8 @@ os.environ['WARP_CACHE_PATH'] = str(report.parent.parent / 'tmp/gemx-warp')
 if sys.version_info[:3] != (3, 12, 10) or sys.prefix == sys.base_prefix:
     raise RuntimeError('Expected isolated Python 3.12.10.')
 for row in json.loads(lock.read_text(encoding='utf-8'))['packages']:
+    if os.name != 'nt' and row['name'] in {'win32-setctime', 'win32_setctime', 'pywin32', 'pywinpty'}:
+        continue
     if importlib.metadata.version(row['name']) != row['version']:
         raise RuntimeError('Incorrect installed package: ' + row['name'])
 sys.path.insert(0, str(folder / 'engine'))

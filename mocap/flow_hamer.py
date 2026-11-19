@@ -65,16 +65,17 @@ def refine(project,output,emit):
         session=current()
         if session is not None:session.discard()
         import gc
+        from .platform_paths import dev_python, no_window_flags, runtime_python
         gc.collect();torch.cuda.empty_cache()
-        python=ROOT/'runtime_exmr/python.exe'
-        if not python.is_file():python=ROOT/'.venv-exmr/Scripts/python.exe'
+        python=runtime_python(ROOT/'runtime_exmr')
+        if not python.is_file():python=dev_python(ROOT/'.venv-exmr')
         if not python.is_file():raise RuntimeError('HaMeR needs the base ExMR runtime. Run install.cmd to repair it.')
         emit('info',message='FlowHMR HaMeR: every-frame fingers; ExMR crops and Gaussian smoothing. Body, wrists and trajectory are retained.')
         command=[str(python),'-I','-X','utf8',str(ROOT/'mocap/flow_hamer_entry.py'),str(project)]
         from collections import deque
         tail=deque(maxlen=20)
         with subprocess.Popen(command,cwd=ROOT,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,
-                text=True,encoding='utf-8',errors='replace',creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0)) as child:
+                text=True,encoding='utf-8',errors='replace',creationflags=no_window_flags()) as child:
             try:
                 for line in child.stdout:
                     tail.append(line[-1000:])
@@ -176,5 +177,6 @@ def run(project,emit):
     finally:temp.unlink(missing_ok=True)
     load_hands(project,n)
     atomic_json(project/'flow_hamer_receipt.json',dict(identity=identity,output=file_stat(target)))
+    from .platform_paths import process_peak_rss
     emit('progress',current=n,total=n,phase='hamer',message='HaMeR finger smoothing complete')
-    emit('info',message=f'HaMeR finger pass: {time.monotonic()-started:.2f} s; peak allocated VRAM {torch.cuda.max_memory_allocated()/2**30:.2f} GiB; peak worker RAM {psutil.Process().memory_info().peak_wset/2**30:.2f} GiB.')
+    emit('info',message=f'HaMeR finger pass: {time.monotonic()-started:.2f} s; peak allocated VRAM {torch.cuda.max_memory_allocated()/2**30:.2f} GiB; peak worker RAM {process_peak_rss()/2**30:.2f} GiB.')

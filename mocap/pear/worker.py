@@ -1,5 +1,5 @@
 """Latest-frame PEAR preview. No inference archives, recordings or project writes."""
-import sys,threading,json,time,traceback
+import os,sys,threading,json,time,traceback
 
 def main():
     import os
@@ -196,7 +196,12 @@ class LatestCamera:
         self.thread=threading.Thread(target=self.run,args=(device,height),daemon=True);self.thread.start()
     def run(self,device,height):
         try:
-            for backend,index in ((self.cv.CAP_MSMF,device.get('mf_index')),(self.cv.CAP_DSHOW,device.get('ds_index'))):
+            if os.name == 'nt':
+                backends=((self.cv.CAP_MSMF,device.get('mf_index')),(self.cv.CAP_DSHOW,device.get('ds_index')))
+            else:
+                v4l_backend=getattr(self.cv,'CAP_V4L2',self.cv.CAP_ANY)
+                backends=((v4l_backend,device.get('v4l_index')),(self.cv.CAP_ANY,device.get('v4l_index')),(v4l_backend,device.get('mf_index')))
+            for backend,index in backends:
                 if index is None:continue
                 cap=None
                 try:

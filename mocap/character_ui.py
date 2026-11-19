@@ -349,9 +349,24 @@ class CharacterWorkspace:
         p=self.character_process
         if not p:return
         self.character_cancelled=True;self.character_line='Cancelling character job...'
-        helper=QProcess(self);self._character_killer=helper
-        helper.start('taskkill',['/PID',str(p.processId()),'/T','/F'])
-        helper.finished.connect(helper.deleteLater)
+        if os.name == 'nt':
+            helper=QProcess(self);self._character_killer=helper
+            helper.start('taskkill',['/PID',str(p.processId()),'/T','/F'])
+            helper.finished.connect(helper.deleteLater)
+        else:
+            pid=p.processId()
+            if pid:
+                try:
+                    import psutil
+                    proc=psutil.Process(int(pid))
+                    for child in proc.children(recursive=True):
+                        try:child.kill()
+                        except psutil.Error:pass
+                    proc.kill()
+                except Exception:
+                    p.kill()
+            else:
+                p.kill()
 
     def request_character(self,c):
         path=self.character_path(c['asset']);self.character_loader.request(path)

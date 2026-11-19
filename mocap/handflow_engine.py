@@ -28,7 +28,8 @@ def infer(project,emit,n):
     from .paths import UPSTREAM,COMPAT,MODELS
     from .models import BY_KEY
     from .compute_policy import retry_cuda
-    os.environ['PYOPENGL_PLATFORM']='win32'
+    from .platform_paths import configure_headless_opengl
+    configure_headless_opengl()
     os.environ['WANDB_MODE']='disabled'
     os.environ['YOLO_CONFIG_DIR']=str(MODELS/'handflow/settings')
     # Only pinned/checksummed official weights enter this worker. Upstream

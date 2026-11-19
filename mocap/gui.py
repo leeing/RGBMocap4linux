@@ -57,6 +57,14 @@ STAGES.update(exmr_preprocess='ExMR Body, Hand and Foot Keypoints',exmr_features
 
 STAGES.update(flow_batch='Process FlowHMR Motion',exmr_batch='Process ExMR Motion',gvhmr_batch='GVHMR Multi-person',features='GVHMR Image Observations')
 
+if os.name != 'nt':
+    import PySide6
+    _qt_plugins = Path(PySide6.__file__).resolve().parent / 'Qt' / 'plugins'
+    if _qt_plugins.is_dir():
+        os.environ['QT_QPA_PLATFORM_PLUGIN_PATH'] = str(_qt_plugins)
+    if '/cv2/qt/' in os.environ.get('QT_QPA_FONTDIR', ''):
+        os.environ.pop('QT_QPA_FONTDIR', None)
+
 class ModelDownloadDialog(QDialog):
     """Readable, selectable provider instructions with bounded scrolling."""
     def __init__(self, parent, key, manager=None):
@@ -1740,6 +1748,16 @@ class MainWindow(PreviewExportWorkspace,PearWorkspace,GemXWorkspace,PromptHMRWor
                 helper.finished.connect(cancelled)
                 helper.start("taskkill.exe", ["/PID", str(worker.processId()), "/T", "/F"])
             else:
+                try:
+                    import psutil
+                    proc = psutil.Process(int(worker.processId()))
+                    for child in proc.children(recursive=True):
+                        try:
+                            child.kill()
+                        except psutil.Error:
+                            pass
+                except Exception:
+                    pass
                 worker.kill()
         self.status.setText("Cancelled. Completed stages will be reused next time.")
 

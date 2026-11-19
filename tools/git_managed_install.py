@@ -53,7 +53,7 @@ def setup():
             inventory=previous['support_inventory']
             def unchanged(row):
                 path=ROOT/row['path'];st=path.stat()
-                return path.is_file() and not (st.st_file_attributes&stat.FILE_ATTRIBUTE_REPARSE_POINT) and [st.st_size,st.st_mtime_ns]==row['stat']
+                return path.is_file() and not (getattr(st,'st_file_attributes',0)&getattr(stat,'FILE_ATTRIBUTE_REPARSE_POINT',0)) and [st.st_size,st.st_mtime_ns]==row['stat']
             support_ready=(previous['support_sha256']==sha(support_path) and bool(inventory) and all(unchanged(row) for row in inventory))
         except (OSError,ValueError,KeyError,TypeError):support_ready=False
         support_stage=folder/('git-support-'+uuid.uuid4().hex)
@@ -74,7 +74,7 @@ def setup():
             if conflicts:raise RuntimeError('Existing unmanaged runtime files were preserved: '+', '.join(conflicts))
         for name in names:
             dest=ROOT/name
-            if dest.exists() and (dest.is_symlink() or dest.stat().st_file_attributes&stat.FILE_ATTRIBUTE_REPARSE_POINT):
+            if dest.exists() and (dest.is_symlink() or (getattr(dest.stat(),'st_file_attributes',0)&getattr(stat,'FILE_ATTRIBUTE_REPARSE_POINT',0))):
                 raise RuntimeError('A runtime path is a link; refusing to replace it: '+str(dest))
         receipt=ROOT/'SETUP_RECEIPT.json';state=folder/'git-runtime-state.json'
         assert_sources(frozen)

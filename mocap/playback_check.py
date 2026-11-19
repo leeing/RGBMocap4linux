@@ -56,6 +56,7 @@ def schedule_check(window, seconds, output: Path, screenshot: Path | None, finis
         elapsed = time.perf_counter() - state["started"]
         window.stop_playback()
         intervals = [b[0] - a[0] for a, b in zip(samples, samples[1:])]
+        from .platform_paths import process_peak_rss, process_private_bytes
         report = {"source_fps": window.info["fps"], "elapsed_seconds": elapsed,
                   "clip_in_frame": window.slider.clip_in, "clip_out_frame_exclusive": window.slider.clip_out,
                   "frames_outside_selected_clip": sum(not window.slider.clip_in <= i < window.slider.clip_out for _,i,_ in samples),
@@ -67,8 +68,8 @@ def schedule_check(window, seconds, output: Path, screenshot: Path | None, finis
                   "last_frame": samples[-1][1] if samples else None,
                   "cpu_core_percent": (cpu_time() - state["cpu"]) / elapsed * 100,
                   "logical_processors": psutil.cpu_count(),
-                  "peak_process_ram_mib": process.memory_info().peak_wset / 1024**2,
-                  "private_mib": process.memory_info().private / 1024**2,
+                  "peak_process_ram_mib": process_peak_rss(process) / 1024**2,
+                  "private_mib": process_private_bytes(process) / 1024**2,
                   "os_threads": process.num_threads(),
                   "inference_modules_loaded": "torch" in sys.modules}
         view = window.motion_view
