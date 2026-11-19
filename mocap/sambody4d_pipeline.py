@@ -149,11 +149,18 @@ for pdir in person_dirs:
     frame_objs = []
 
     for frame_idx, ply_path in enumerate(ply_files, start=1):
-        max_frame = max(max_frame, frame_idx)
-        bpy.ops.wm.ply_import(filepath=str(ply_path))
-        obj = bpy.context.active_object
-        if obj is None:
+        try:
+            bpy.ops.wm.ply_import(filepath=str(ply_path))
+        except RuntimeError:
             continue
+        obj = bpy.context.active_object
+        if obj is None or len(obj.data.vertices) == 0:
+            if obj is not None:
+                mesh_data = obj.data
+                bpy.data.objects.remove(obj, do_unlink=True)
+                bpy.data.meshes.remove(mesh_data, do_unlink=True)
+            continue
+        max_frame = max(max_frame, frame_idx)
         if base_obj is None:
             base_obj = obj
             base_obj.name = f"Person_{pdir.name}_4D"
@@ -324,7 +331,17 @@ for obj_id, output in enumerate(outputs):
         box=rel_box,
     )
 
-predictor.on_mask_generation(start_frame_idx=starting_frame_idx)
+predictor.on_mask_generation(start_frame_idx=0)
+# Prune leading frames with empty masks so frame 0 of 4D generation never has a
+# zero-area bbox that would poison mhr_shape_scale_dict with NaNs.
+_img_dir = Path(predictor.OUTPUT_DIR) / "images"
+_msk_dir = Path(predictor.OUTPUT_DIR) / "masks"
+for _msk_path in sorted(_msk_dir.glob("*.png")):
+    if np.array(Image.open(_msk_path).convert("P")).max() == 0:
+        _msk_path.unlink(missing_ok=True)
+        (_img_dir / f"{_msk_path.stem}.jpg").unlink(missing_ok=True)
+    else:
+        break
 with torch.autocast("cuda", enabled=False):
     predictor.on_4d_generation()
 
