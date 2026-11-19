@@ -521,12 +521,20 @@ def cmd_doctor(args: argparse.Namespace) -> int:
         "prompthmr": ROOT / ".setup/prompthmr-runtime.json",
         "prompthmr_camera": ROOT / ".setup/prompthmr-camera-runtime.json",
         "mamma": ROOT / ".setup/mamma-runtime.json",
+        "sambody4d": ROOT / ".setup/sambody4d-runtime.json",
     }
     setup_report["optional_runtimes"] = {
         name: (p.is_file() or (name == "camera_alignment" and (ROOT / ".setup/pear-alignment.json").is_file()))
         for name, p in optional_receipts.items()
     }
     report["setup"] = setup_report
+
+    try:
+        from mocap.sambody4d_runtime import status as sambody4d_status
+
+        report["sambody4d"] = sambody4d_status(ROOT)
+    except Exception as exc:
+        report["sambody4d"] = {"installed": False, "error": str(exc)}
 
     # 9. Model weights readiness summary
     models_summary: dict = {}
@@ -665,6 +673,20 @@ def cmd_doctor(args: argparse.Namespace) -> int:
             print(f"{status_lbl} {grp:<11} : {detail}")
     else:
         print(f"[WARN] Could not inspect models: {ms.get('error')}")
+
+    sb = report.get("sambody4d")
+    if isinstance(sb, dict):
+        ck = sb.get("checkpoints") or {}
+        pub_r = len(ck.get("public_ready", []))
+        pub_t = pub_r + len(ck.get("public_missing", []))
+        gat_r = len(ck.get("gated_ready", []))
+        gat_t = gat_r + len(ck.get("gated_missing", []))
+        sb_lbl = "[OK]  " if (sb.get("installed") and ck.get("core_ready")) else ("[INFO]" if sb.get("installed") else "[WARN]")
+        rt_desc = "installed (CUDA verified)" if (sb.get("installed") and sb.get("cuda_verified")) else ("installed" if sb.get("installed") else "not installed")
+        extra = ""
+        if ck.get("gated_missing"):
+            extra = f" | gated missing: {', '.join(ck['gated_missing'])}"
+        print(f"{sb_lbl} {'sambody4d':<11} : runtime {rt_desc}; public {pub_r}/{pub_t}, gated {gat_r}/{gat_t}{extra}")
 
     print("\n--- Summary ---")
     if overall_ok:
@@ -1129,7 +1151,56 @@ def _resolve_blend_bundle_target(requested_blend: Path) -> Path:
     return folder / target.name
 
 
+def cmd_sambody4d(args: argparse.Namespace) -> int:
+    from mocap.sambody4d_pipeline import run_sambody4d
+    from mocap.sambody4d_runtime import format_missing_gated_instructions, status as sambody4d_status
+
+    if getattr(args, "status", False) or not getattr(args, "video", None):
+        st = sambody4d_status(ROOT, ckpt_root=getattr(args, "ckpt_root", None))
+        if getattr(args, "json", False):
+            print(json.dumps(st, indent=2, ensure_ascii=False))
+            return 0 if st.get("installed") else 1
+        ck = st.get("checkpoints") or {}
+        print("=== SAM-Body4D Status ===")
+        print(f"  Runtime Installed : {'yes' if st.get('installed') else 'no'}")
+        print(f"  Python            : {st.get('python')}")
+        print(f"  Engine            : {st.get('engine')} (exists={st.get('engine_exists')})")
+        print(f"  CUDA Verified     : {st.get('cuda_verified')} ({st.get('gpu_name') or '-'})")
+        print(f"  Checkpoint Root   : {ck.get('ckpt_root')}")
+        print(f"  Public Checkpoints: {len(ck.get('public_ready', []))}/{len(ck.get('public_ready', [])) + len(ck.get('public_missing', []))}")
+        print(f"  Gated Checkpoints : {len(ck.get('gated_ready', []))}/{len(ck.get('gated_ready', [])) + len(ck.get('gated_missing', []))}")
+        if st.get("error"):
+            print(f"  Note              : {st['error']}")
+        if ck.get("gated_missing"):
+            print()
+            print(format_missing_gated_instructions(ck["ckpt_root"], ck["gated_missing"]))
+        return 0 if st.get("installed") else 1
+
+    summary = run_sambody4d(
+        args.video,
+        output_dir=getattr(args, "output_dir", None) or getattr(args, "project", None),
+        start=float(getattr(args, "start", 0.0) or 0.0),
+        end=getattr(args, "end", None),
+        batch_size=int(getattr(args, "batch_size", 16) or 16),
+        occlusion_recovery=bool(getattr(args, "occlusion_recovery", False)),
+        ckpt_root=getattr(args, "ckpt_root", None),
+        export_blend=getattr(args, "export_blend", None),
+        root=ROOT,
+    )
+    print("\n=== SAM-Body4D 4D Reconstruction Complete ===")
+    print(f"  Output Dir     : {summary['output_dir']}")
+    print(f"  Meshes (.ply)  : {summary['mesh_count']} ({summary['mesh_root']})")
+    for vid in summary.get("overlay_videos", []):
+        print(f"  Overlay Video  : {vid}")
+    if summary.get("blend_path"):
+        print(f"  Blender Scene  : {summary['blend_path']}")
+    print(f"  Total Elapsed  : {summary['elapsed_sec']}s")
+    return 0
+
+
 def cmd_run(args: argparse.Namespace) -> int:
+    if args.model == "sambody4d":
+        return cmd_sambody4d(args)
     _activate_shared()
     from mocap.exmr_options import options as validate_exmr_options
     from mocap.models import BY_KEY, manual_download_page, missing
@@ -1580,9 +1651,9 @@ def build_parser() -> argparse.ArgumentParser:
     p_run.add_argument("--video", required=True, help="Input video file path.")
     p_run.add_argument(
         "--model",
-        choices=["exmr", "gvhmr", "flow", "flowhmr", "prompthmr", "phmr"],
+        choices=["exmr", "gvhmr", "flow", "flowhmr", "prompthmr", "phmr", "sambody4d"],
         default="exmr",
-        help="Motion reconstruction model (default: exmr; 'flow' -> 'flowhmr', 'phmr' -> 'prompthmr').",
+        help="Motion reconstruction model (default: exmr; 'flow' -> 'flowhmr', 'phmr' -> 'prompthmr', 'sambody4d' -> SAM-Body4D).",
     )
     p_run.add_argument("--start", type=float, default=0.0, help="Trim start time in seconds (default: 0.0).")
     p_run.add_argument("--end", type=float, default=None, help="Trim end time in seconds (default: end of video).")
@@ -1647,6 +1718,24 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_run.add_argument("--force", action="store_true", help="Recompute stages even when valid cached outputs exist.")
     p_run.set_defaults(func=cmd_run)
+
+    # sambody4d
+    p_sb = sub.add_parser("sambody4d", help="Run SAM-Body4D 4D human mesh recovery or inspect its runtime/checkpoints.")
+    p_sb.add_argument("--video", default=None, help="Input video file path.")
+    p_sb.add_argument("--start", type=float, default=0.0, help="Trim start time in seconds (default: 0.0).")
+    p_sb.add_argument("--end", type=float, default=None, help="Trim end time in seconds (default: end of video).")
+    p_sb.add_argument("--output-dir", default=None, help="Output directory (default: projects/sambody4d_<stem>_<ts>).")
+    p_sb.add_argument("--batch-size", type=int, default=16, help="SAM 3D Body batch size (default: 16 for 24 GB VRAM).")
+    p_sb.add_argument(
+        "--occlusion-recovery",
+        action="store_true",
+        help="Enable Diffusion-VAS + Depth-Anything V2 occlusion recovery (slower, higher VRAM).",
+    )
+    p_sb.add_argument("--ckpt-root", default=None, help="Override SAM-Body4D checkpoint root directory.")
+    p_sb.add_argument("--export-blend", default=None, metavar="OUT.blend", help="Export animated .ply sequence to headless Blender .blend.")
+    p_sb.add_argument("--status", action="store_true", help="Show SAM-Body4D runtime & checkpoint readiness and exit.")
+    p_sb.add_argument("--json", action="store_true", help="With --status, emit JSON.")
+    p_sb.set_defaults(func=cmd_sambody4d)
 
     return parser
 

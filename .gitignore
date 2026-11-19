@@ -113,3 +113,7 @@ third_party/**/.git/
 
 # Local temporary shader/kernel caches
 /temp/
+
+# Optional SAM-Body4D isolated runtime and upstream checkout
+/runtime_sambody4d/
+/third_party/sam-body4d/
