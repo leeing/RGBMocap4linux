@@ -93,7 +93,11 @@ chmod +x install_linux.sh rgbmocap.sh rgbmocap-cli.sh
 2. 构建隔离的 `runtime` (`shared`)、`runtime_gui` (`gui`)、`runtime_flow` (`flow`)、`runtime_hand` (`hand`)、`runtime_htd` (`htd`) 与 `runtime_exmr` (`exmr`) 环境；
 3. 下载并校验 25 个上游辅助资产（`installer/external-assets.json`）及 Blender 4.5 LTS Linux x64（`runtime_character/`）；
 4. 使用 CMake 编译 C++17 接触修正模块 `_motion_correction*.so` 至 `third_party/KimodoMotionCorrection/bin/`；
-5. 部署 PEAR 共享运行时叠加层与相机重力对齐组件，写入 `.setup/git-runtime-state.json` 与 `SETUP_RECEIPT.json`。
+5. 部署 MAMMA 相机重力对齐组件（`mocap/camera_alignment_support.py`），写入 `.setup/git-runtime-state.json` 与 `SETUP_RECEIPT.json`。
+
+> **上游功能同步说明（合入 `origin/main`）**：
+> - **PEAR 实时追踪已拆分**：上游已将 PEAR 移至独立的 `RGB MoCap Live` 项目（本仓库不再包含 `mocap/pear/`），仅保留供 MAMMA 使用的 `pear_geocalib` 与相机重力对齐支持；原有 `runtime_pear/` 目录不影响运行（如需清理可手动删除）。
+> - **新增特性**：合入了 **RIFE 4.9** 帧插值、**ViDiHand2** 第一人称手部追踪（Linux 下需通过 `tools/setup_vidihand2.py` 准备源码并配合 FlowHMR 运行时）、**UE5 Mannequin** 导出与 **Unreal Live Link / MetaHuman** 流式接口（其中 Unreal Live Link 发送端与 `Setup_UnrealStream.cmd` 为 Windows 专属工具）。
 
 #### 可选扩展模型运行时安装
 
@@ -123,7 +127,7 @@ RGB MoCap **不会随代码分发受版权或许可证保护的人体参数化�
 #### 第一步：查看模型清单与自动下载公开权重
 
 ```bash
-# 查看全部模型或指定管线（exmr / flow / gvhmr / pear / sam31 / gemx / prompthmr / mamma）的状态
+# 查看全部模型或指定管线（exmr / flow / gvhmr / sam31 / gemx / prompthmr / mamma）的状态
 ./rgbmocap-cli.sh models list --group exmr
 
 # 自动下载指定管线的所有公开权重（自动生成 .receipt.json）
@@ -247,6 +251,8 @@ VNC_PASSWORD='your8chr' ./rgbmocap-vnc.sh passwd   # 修改 8 位 VNC 专用密�
 ### 3.2 无头服务器 CLI 完整指南 (`./rgbmocap-cli.sh`)
 
 `./rgbmocap-cli.sh` 无需任何 X11 / Wayland / OpenGL 显示服务器即可在纯 SSH 终端、Docker 容器或 Slurm/云端 GPU 节点上完成环境诊断、模型管理与端到端 3D 动作捕捉导出。底层通过隔离模式（`-I -X utf8`）启动 `tools/linux_cli.py`，复用项目真实的 `mocap.runtime_registry`、`mocap.video`、`mocap.paths.worker_command` 及各阶段隔离 Worker，实时解析 `@@MOCAP@@` 事件流输出进度。
+
+此外，仓库现已同步合入上游通用 CLI（`./runtime/bin/python -I -X utf8 cli_boot.py` / `mocap/cli.py`，详见 [docs/CLI.md](CLI.md)），可在 Linux 下直接调用 `check`、`models`、`reconstruct`、`export` 等命令，与 `./rgbmocap-cli.sh`（含 Linux `doctor` 体检）并行可用。
 
 #### (1) 环境与硬件全面体检 (`doctor`)
 
