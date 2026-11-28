@@ -91,8 +91,9 @@ def preview(args, report):
         raise ValueError('Frame count must be positive.')
     output = target.with_name(f'.rgbmocap-{uuid4().hex}.mp4')
     env = environment('auto')
+    from .platform_paths import runtime_python
     try:
-        command = [str(ROOT/'runtime/python.exe'), '-I', '-X', 'utf8', '-u', '-B',
+        command = [str(runtime_python(ROOT/'runtime')), '-I', '-X', 'utf8', '-u', '-B',
                    str(ROOT/'cli_preview_boot.py'), str(project), str(output)]
         if args.frames is not None:
             command.extend(['--frames', str(args.frames)])

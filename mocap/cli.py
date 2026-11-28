@@ -137,9 +137,15 @@ def open_app(path):
             arguments = [flag, str(path.parent if flag == '--project' else path)]
         else:
             raise ValueError('Choose a video or a project containing project.json.')
-    command = [str(ROOT / 'runtime/python.exe'), '-I', '-X', 'utf8', '-u', '-B',
+    from .platform_paths import runtime_python
+    command = [str(runtime_python(ROOT / 'runtime')), '-I', '-X', 'utf8', '-u', '-B',
                str(ROOT / 'launch_source.py'), *arguments]
-    subprocess.Popen(command, cwd=ROOT, creationflags=subprocess.CREATE_NEW_CONSOLE, close_fds=True)
+    popen_kwargs = dict(cwd=ROOT, close_fds=True)
+    if os.name == 'nt':
+        popen_kwargs['creationflags'] = getattr(subprocess, 'CREATE_NEW_CONSOLE', 0)
+    else:
+        popen_kwargs['start_new_session'] = True
+    subprocess.Popen(command, **popen_kwargs)
     return {'launch_requested': True, 'path': str(path) if path is not None else None}
 
 

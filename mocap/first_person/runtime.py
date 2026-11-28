@@ -3,6 +3,7 @@ import builtins
 import importlib
 from pathlib import Path
 import json
+import os
 import re
 
 
@@ -50,12 +51,14 @@ def source_ready(path):
 
 
 def managed_settings(root):
+    from ..platform_paths import runtime_python
     from ..runtime_registry import PROFILES
 
     profile = PROFILES["flow"]
-    python = root / PROFILES[profile["base"]]["folder"] / "python.exe"
+    python = runtime_python(root / PROFILES[profile["base"]]["folder"])
     if not python.is_file() or not (root / profile["folder"]).is_dir():
-        raise FileNotFoundError("Run install.cmd to prepare the shared FlowHMR runtime for ViDiHand2.")
+        cmd = "install.cmd" if os.name == "nt" else "./install_linux.sh"
+        raise FileNotFoundError(f"Run {cmd} to prepare the shared FlowHMR runtime for ViDiHand2.")
     upstream = source_path(root)
     if not source_ready(upstream):
         raise FileNotFoundError("Run Setup_ViDiHand2.cmd to prepare the ViDiHand2 source.")

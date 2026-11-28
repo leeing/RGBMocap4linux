@@ -8,6 +8,7 @@ import time
 from contextlib import contextmanager
 
 from .paths import ROOT, worker_command
+from .process_group import kill_group
 from .processing_guard import ProcessingGuard
 from .queue_groups import BATCH_STAGES, argument, remove_request, write_request
 
@@ -25,6 +26,8 @@ def stop_worker(process):
             subprocess.run(['taskkill.exe', '/PID', str(process.pid), '/T', '/F'],
                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False,
                            creationflags=subprocess.CREATE_NO_WINDOW)
+        else:
+            kill_group(process.pid)
         if process.poll() is None:
             process.kill()
     process.wait()
@@ -32,10 +35,15 @@ def stop_worker(process):
 
 def run_process(command, stage, env, report, resource_safety):
     report(f'{stage}…')
-    with subprocess.Popen(command, cwd=ROOT, env=env, stdin=subprocess.DEVNULL,
-                          stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                          encoding='utf-8', errors='replace',
-                          creationflags=getattr(subprocess, 'CREATE_NEW_PROCESS_GROUP', 0)) as process:
+    popen_kwargs = dict(
+        cwd=ROOT, env=env, stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        encoding='utf-8', errors='replace',
+        creationflags=(getattr(subprocess, 'CREATE_NEW_PROCESS_GROUP', 0) if os.name == 'nt' else 0),
+    )
+    if os.name != 'nt':
+        popen_kwargs['start_new_session'] = True
+    with subprocess.Popen(command, **popen_kwargs) as process:
         lines = queue.Queue(maxsize=128)
         stop = threading.Event()
 
@@ -131,4 +139,10 @@ def worker_request(stage, args):
 def run_worker(stage, args, env, report):
     with worker_request(stage, args) as arguments:
         command = worker_command(stage, *arguments)
-        return run_process(command, stage, env, report, env['RGB_MOCAP_RESOURCE_SAFETY'] == '1')
+        stage_env = env
+        if os.name != 'nt' and stage in ('gemx_reconstruct', 'gemx_correct'):
+            from .gemx_runtime import posix_library_path
+            ld_path = posix_library_path(env.get('LD_LIBRARY_PATH', ''))
+            if ld_path:
+                stage_env = dict(env, LD_LIBRARY_PATH=ld_path)
+        return run_process(command, stage, stage_env, report, stage_env['RGB_MOCAP_RESOURCE_SAFETY'] == '1')
