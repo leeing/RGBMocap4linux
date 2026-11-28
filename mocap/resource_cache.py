@@ -37,6 +37,13 @@ DOWNLOAD_PROGRESS_ONLY = {
 }
 
 
+# RIFE opts into a separate MAMMA identity. The original FFmpeg command is unchanged.
+DEFAULT_VIDEO_PREPARATION = {
+    '8787f0a0f4542a45509f6af5215767ec4929b3430144643aa953f3261765627d':
+    '8252ef60d906f1c36a8d3b832fbdf9da8204bedf66d3adecb55de52580121413',
+}
+
+
 # Cross-platform plumbing (interpreter paths, process/link helpers, platform
 # suffixes) changes no inference inputs; Windows retains its exact behavior.
 # Complete-byte matching: any later numerical edit still invalidates caches.
@@ -60,7 +67,10 @@ PLATFORM_ONLY = {
 
 def alias(digest):
     """Identity value of reviewed source bytes; any other digest is its own identity."""
-    return PLATFORM_ONLY.get(digest, DOWNLOAD_PROGRESS_ONLY.get(digest, LOGGING_ONLY.get(digest, POLICY_ONLY.get(digest, digest))))
+    if digest in PLATFORM_ONLY:
+        return PLATFORM_ONLY[digest]
+    digest = DEFAULT_VIDEO_PREPARATION.get(digest, digest)
+    return DOWNLOAD_PROGRESS_ONLY.get(digest, LOGGING_ONLY.get(digest, POLICY_ONLY.get(digest, digest)))
 
 
 def code_hash(path):

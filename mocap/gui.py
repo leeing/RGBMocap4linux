@@ -16,7 +16,7 @@ from PySide6.QtCore import QElapsedTimer, QEvent, QProcess, QProcessEnvironment,
 from PySide6.QtGui import QColor, QDesktopServices, QKeySequence, QShortcut, QTextOption
 from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog, QFileDialog,
     QFrame, QHBoxLayout, QLabel, QMainWindow, QMessageBox, QProgressBar, QPushButton,
-    QSplitter, QTableWidget, QTableWidgetItem, QTextBrowser, QTextEdit, QVBoxLayout, QWidget)
+    QAbstractItemView, QSplitter, QTabBar, QTableWidget, QTableWidgetItem, QTextBrowser, QTextEdit, QVBoxLayout, QWidget)
 
 from .models import MODELS_LIST, import_body_model, missing, ready
 from .paths import MODEL_FILES, ROOT, PROJECTS, worker_command
@@ -34,6 +34,7 @@ from .theme import STYLE
 STAGES["mesh"] = "Prepare SMPL-X Mesh"
 STAGES['rig']='Prepare Bone Preview'
 STAGES['save_fbx']='Save FBX'
+STAGES['stream_reference']='Export Live Link Reference Rig'
 STAGES['copy_bvh']='Save BVH'
 STAGES['save_blend']='Save Blender Project'
 STAGES['save_blend_scene']='Save MAMMA Blender Scene'
@@ -41,6 +42,7 @@ STAGES["footmr"] = "Refine Ankles / FootMR"
 STAGES["handflow"] = "Infer Fingers / HandFlow"
 STAGES['correct'] = 'Motion Correction'
 from .workspace_ui import build_workspace
+from .theme import set_appearance_style, theme_color, themed_colors, ui_px
 from .people_ui import PeopleWorkspace
 from .face_ui import FaceWorkspace
 from .stream_ui import StreamWorkspace
@@ -49,6 +51,11 @@ from .project_workspace_ui import ModelWorkspace
 STAGES.update(mamma_prepare='Prepare Multi-view Videos',mamma_masks='MAMMA Person Masks',mamma_landmarks='MAMMA Surface Landmarks',mamma_camera='MAMMA Cameras',mamma_fit='MAMMA 3D Fit',mamma_publish='MAMMA Motion Correction and Preview')
 STAGES.update(prompthmr_prepare='Prepare PromptHMR Video',prompthmr_track='PromptHMR People and Masks',prompthmr_pose='PromptHMR Camera, Keypoints and Motion',prompthmr_world='PromptHMR Shared World and Post-optimization',prompthmr_publish='PromptHMR Motion Correction and Preview')
 from .gemx_ui import GemXWorkspace
+from .first_person.workspace import FirstPersonWorkspace
+STAGES.update(flow_vidihand_camera='Estimate First-Person Camera',vidihand_track='Track Both Hands / ViDiHand2',
+              vidihand_refit='Apply First-Person Camera Tilt',
+              vidihand_publish='Prepare First-Person Hand and Head Bones',
+              vidihand_arms='Estimate First-Person Arms')
 STAGES['gemx_reconstruct']='Reconstruct Native SOMA / GEM-X'
 STAGES['gemx_correct']='Motion Correction / GEM-X'
 STAGES['save_project']='Save Project As'
@@ -80,7 +87,7 @@ class ModelDownloadDialog(QDialog):
                     min(560, max(260, area.height() - 100)))
         layout = QVBoxLayout(self)
         self.browser = QTextBrowser()
-        self.browser.setStyleSheet(
+        set_appearance_style(self.browser,
             'QTextBrowser { font-family:"' + QApplication.font().family() + '"; font-size:12px; padding:6px; }')
         self.browser.setOpenLinks(False)
         self.browser.setOpenExternalLinks(False)
@@ -140,76 +147,61 @@ class ModelDownloadDialog(QDialog):
             self.import_status.setVisible(bool(message))
 
 
+class ModelSizeItem(QTableWidgetItem):
+    def __lt__(self, other):
+        return self.data(Qt.UserRole) < other.data(Qt.UserRole)
+
+
 class ModelsDialog(QDialog):
     def __init__(self, window, tool_key=None):
         super().__init__(window)
+        from .model_manager import model_consumers, workflow_catalog, workflow_name
         self.window = window
-        self.tool = MOTION_TOOLS[tool_key or window.model_choice.currentData()]
-        from .models import STAGE_REQUIREMENTS
-        keys = ({key for key in STAGE_REQUIREMENTS[self.tool.key+'_assets']} if self.tool.key in ('mamma','prompthmr','pear','gemx') else
-                {key for stage in (*self.tool.stages(refine=True, footmr=True, handflow=True),'people') for key in STAGE_REQUIREMENTS.get(stage, ())})
-        if self.tool.key=='pear':keys.update(STAGE_REQUIREMENTS['pear_align'])
-        if self.tool.key=='prompthmr':keys.update(STAGE_REQUIREMENTS['prompthmr_camera_assets'])
-        from .sam31_runtime import SUPPORTED
-        if self.tool.key in SUPPORTED and window.people_tracker.currentData() == 'sam31':
-            keys.update(STAGE_REQUIREMENTS['sam31_people'])
-        if self.tool.key=='flowhmr':
-            keys.add('flow_metadata')
-            if window.flow_hamer.isChecked():
-                from .flow_hamer import MODEL_KEYS
-                keys.update(MODEL_KEYS)
-        # Keep public automatic downloads together, followed by manual-only files.
-        # Stable sorting preserves the existing component order within each group.
-        self.models = sorted((model for model in MODELS_LIST if model.key in keys),
-                             key=lambda model: not bool(model.drive_id or model.download_url))
-        self.setWindowTitle(f"{self.tool.label} Model Manager")
-        self.resize(850, min(540, max(360, self.screen().availableGeometry().height() - 80)))
+        self.catalog = workflow_catalog()
+        self.consumers = model_consumers(self.catalog)
+        self.setWindowTitle("Model Manager")
+        self.resize(1130, min(645, max(420, self.screen().availableGeometry().height() - 80)))
         layout = QVBoxLayout(self)
-        description = QLabel(f"Models for {self.tool.label} and compatible add-ons.\nUse Auto Download for public files, or Manual Download and Import for any model.\nRegistered body model files are not redistributed by this app.")
-        description.setWordWrap(True)
-        layout.addWidget(description)
-        if self.tool.key in SUPPORTED and window.people_tracker.currentData() == 'sam31':
-            sam_note = QLabel('SAM 3.1 is optional. Close RGB MoCap and run Setup_SAM31.cmd once. '
-                              'Use Auto Download on the SAM 3.1 row for the public 1.75 GB checkpoint.')
-            sam_note.setWordWrap(True)
-            layout.addWidget(sam_note)
-        if self.tool.key=='mamma':
-            from .mamma_manager import runtime_panel
-            layout.addWidget(runtime_panel(self))
-        elif self.tool.key=='prompthmr':
-            from .prompthmr_manager import runtime_panel
-            layout.addWidget(runtime_panel(self))
-        elif self.tool.key=='gemx':
-            from .gemx_runtime import configuration
-            try:
-                configuration()
-            except RuntimeError as error:
-                message=str(error)
-            else:
-                message='GEM-X runtime is ready.'
-            note=QLabel(message+' Download All prepares nine files. Review the upstream terms before downloading. '
-                '<a style="color:#8ed2ff" href="https://huggingface.co/nvidia/GEM-X">GEM-X</a> · '
-                '<a style="color:#8ed2ff" href="https://huggingface.co/nvidia/SOMA-X">SOMA-X</a> · '
-                '<a style="color:#8ed2ff" href="https://github.com/open-mmlab/mmpose/tree/main/projects/rtmpose">Detector</a>')
-            note.setWordWrap(True)
-            note.setOpenExternalLinks(True)
-            layout.addWidget(note)
-        elif self.tool.key=='pear':
-            from .pear_runtime import status
-            note=QLabel(status()[1]+'\nPEAR support is included in install.cmd and update.cmd. Uses the existing shared runtime; Camera Align uses a small Flow-runtime support overlay. No CUDA compiler is needed. VGGT and GeoCalib are optional for multiple fixed views; model files are prepared separately below.')
-            note.setWordWrap(True);layout.addWidget(note)
-        self.table = QTableWidget(len(self.models), 3)
-        self.table.setHorizontalHeaderLabels(["Model", "Status", "Action"])
+        self.tab_bar = QTabBar()
+        self.tab_bar.setObjectName('modelManagerTabs')
+        self.tab_bar.setExpanding(False)
+        for key in ('installed', *sorted(self.catalog, key=workflow_name)):
+            index = self.tab_bar.addTab('Installed Models' if key == 'installed' else workflow_name(key))
+            self.tab_bar.setTabData(index, key)
+            if key == (tool_key or window.model_choice.currentData()):
+                self.tab_bar.setCurrentIndex(index)
+        layout.addWidget(self.tab_bar)
+        self.workflow_panel = QVBoxLayout()
+        layout.addLayout(self.workflow_panel)
+        self.installed_filters = QWidget()
+        filter_layout = QHBoxLayout(self.installed_filters)
+        filter_layout.setContentsMargins(0, 0, 0, 0)
+        self.workflow_filter = QComboBox()
+        self.workflow_filter.addItem('All workflows', '')
+        for key in sorted(self.catalog, key=workflow_name):
+            self.workflow_filter.addItem(workflow_name(key), key)
+        filter_layout.addWidget(QLabel('Workflow'))
+        filter_layout.addWidget(self.workflow_filter)
+        self.dedicated_only = QCheckBox('Dedicated only')
+        self.dedicated_only.setToolTip('Show models used by exactly one workflow.')
+        filter_layout.addWidget(self.dedicated_only)
+        filter_layout.addStretch()
+        self.storage_total = QLabel()
+        filter_layout.addWidget(self.storage_total)
+        layout.addWidget(self.installed_filters)
+        self.table = QTableWidget()
+        self.table.verticalHeader().hide()
+        self.table.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
+        self.table.setSelectionMode(QAbstractItemView.ExtendedSelection)
         self.table.horizontalHeader().setStretchLastSection(True)
-        self.table.setColumnWidth(0, 300)
-        self.table.setColumnWidth(1, 130)
         layout.addWidget(self.table)
         self.task_status = QTextBrowser()
         self.task_status.setFixedHeight(64)
         self.task_status.setOpenLinks(False)
         self.task_status.setWordWrapMode(QTextOption.WrapAtWordBoundaryOrAnywhere)
         self.task_status.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        self.task_status.setStyleSheet(
+        set_appearance_style(self.task_status,
             'QTextBrowser { font-family:"' + QApplication.font().family() + '"; font-size:12px; padding:4px; }')
         self.task_status.setPlainText("Ready to download or import models.")
         layout.addWidget(self.task_status)
@@ -229,6 +221,10 @@ class ModelsDialog(QDialog):
             "Download missing public model files. Files requiring registration must be downloaded manually and imported. Completed downloads are kept if you cancel or retry."))
         self.download_all.clicked.connect(self.start_download_all)
         actions.addWidget(self.download_all)
+        self.remove_button = QPushButton('Delete Selected...')
+        self.remove_button.setToolTip('Select installed model rows to review and confirm their removal.')
+        self.remove_button.clicked.connect(self.confirm_removal)
+        actions.addWidget(self.remove_button)
         close = QPushButton("Close")
         close.setToolTip(tooltip_text("Close Model Manager. Any running download or import continues in the main workspace."))
         close.clicked.connect(self.accept); actions.addWidget(close)
@@ -240,24 +236,207 @@ class ModelsDialog(QDialog):
         self.status_timer = QTimer(self)
         self.status_timer.setInterval(100)
         self.status_timer.timeout.connect(self.sync_task_status)
+        self.tab_bar.currentChanged.connect(self.switch_tab)
+        self.workflow_filter.currentIndexChanged.connect(self.refresh)
+        self.dedicated_only.toggled.connect(self.refresh)
+        self.table.itemSelectionChanged.connect(self.sync_delete_button)
+        self.switch_tab()
+
+    @property
+    def inventory_tab(self):
+        return self.tab_bar.tabData(self.tab_bar.currentIndex()) == 'installed'
+
+    def switch_tab(self):
+        key = self.tab_bar.tabData(self.tab_bar.currentIndex())
+        while self.workflow_panel.count():
+            note = self.workflow_panel.takeAt(0).widget()
+            note.hide()
+            note.deleteLater()
+        self.table.setSortingEnabled(False)
+        self.table.setRowCount(0)
+        if self.inventory_tab:
+            self.models = []
+            headers = ['Model', 'File', 'Used by', 'Status', 'Size']
+            widths = (280, 190, 310, 140)
+        else:
+            self.tool = MOTION_TOOLS[key]
+            self.models = sorted((model for model in MODELS_LIST if model.key in self.catalog[key]),
+                                 key=lambda model: not bool(model.drive_id or model.download_url))
+            self.add_workflow_panel(key)
+            headers = ['Model', 'Used by', 'Status', 'Action']
+            widths = (285, 255, 85)
+        self.table.setColumnCount(len(headers))
+        self.table.setHorizontalHeaderLabels(headers)
+        for column, width in enumerate(widths):
+            self.table.setColumnWidth(column, width)
+        self.installed_filters.setVisible(self.inventory_tab)
+        self.download_all.setVisible(not self.inventory_tab)
+        self.sync_progress_visibility()
+        self.refresh()
+
+    def add_workflow_panel(self, key):
+        if key in ('mamma', 'prompthmr'):
+            if key == 'mamma':
+                from .mamma_manager import runtime_panel
+            else:
+                from .prompthmr_manager import runtime_panel
+            self.workflow_panel.addWidget(runtime_panel(self))
+        elif key == 'gemx':
+            from .gemx_runtime import configuration
+            try:
+                configuration()
+            except (OSError, RuntimeError, ValueError) as error:
+                text = str(error)
+            else:
+                text = 'GEM-X runtime is ready.'
+            note = QLabel(themed_colors(text + ' Review the upstream terms before downloading. '
+                '<a style="color:#8ed2ff" href="https://huggingface.co/nvidia/GEM-X">GEM-X</a> · '
+                '<a style="color:#8ed2ff" href="https://huggingface.co/nvidia/SOMA-X">SOMA-X</a> · '
+                '<a style="color:#8ed2ff" href="https://github.com/open-mmlab/mmpose/tree/main/projects/rtmpose">Detector</a>'))
+            note.setWordWrap(True)
+            note.setOpenExternalLinks(True)
+            self.workflow_panel.addWidget(note)
+        elif key == 'vidihand2':
+            note = QLabel(
+                'Download both ViDiHand2 checkpoints or import them. Import MANO Right from the official MANO archive. '
+                'VGGT-Omega is needed for Automatic / Moving camera mode. '
+                'The separate ViDiHand2 runtime can also use existing checkpoints in its own folder.')
+            note.setWordWrap(True)
+            self.workflow_panel.addWidget(note)
+        from .sam31_runtime import SUPPORTED
+        if key in SUPPORTED:
+            note = QLabel('SAM 3.1 is optional. Run Setup_SAM31.cmd with RGB MoCap closed before using it.')
+            note.setWordWrap(True)
+            self.workflow_panel.addWidget(note)
+
+    def usage_text(self, key):
+        from .model_manager import workflow_name
+        names = ', '.join(map(workflow_name, self.consumers[key]))
+        if len(self.consumers[key]) > 1:
+            return f'Shared: {names}'
+        return f'Dedicated: {names}' if names else 'Other registered model'
+
+    @staticmethod
+    def inspect_model_files(model):
+        from .model_manager import installed_files
+
+        try:
+            return installed_files(model)
+        except (OSError, ValueError, TypeError, KeyError, RuntimeError):
+            return ()
+
+    def refresh_inventory(self):
+        from .model_manager import file_size, installed_models, physical_bytes
+        key = self.workflow_filter.currentData()
+        selected = self.selected_models()
+        self.table.setSortingEnabled(False)
+        self.table.setRowCount(0)
+        self.removable = set()
+        all_files = []
+        rows = []
+        for model in installed_models():
+            files = self.inspect_model_files(model)
+            all_files.extend(files)
+            consumers = self.consumers[model.key]
+            if (key and key not in consumers) or (self.dedicated_only.isChecked() and len(consumers) != 1):
+                continue
+            status = 'Protected'
+            if files and all(item is not None for item in files):
+                self.removable.add(model.key)
+                status = 'Ready' if ready(model) else 'Needs verification'
+            rows.append((model, status, physical_bytes(files) if files else None))
+        self.table.setRowCount(len(rows))
+        for index, (model, status, size) in enumerate(rows):
+            for column, text in enumerate((model.name, model.path.name, self.usage_text(model.key), status)):
+                item = QTableWidgetItem(text)
+                item.setToolTip(str(model.path) if column < 2 else text)
+                item.setData(Qt.UserRole, model.key)
+                self.table.setItem(index, column, item)
+            item = ModelSizeItem(file_size(size) if size is not None else 'Unknown')
+            item.setData(Qt.UserRole, -1 if size is None else size)
+            self.table.setItem(index, 4, item)
+            if model.key in selected:
+                for column in range(self.table.columnCount()):
+                    self.table.item(index, column).setSelected(True)
+        self.table.setSortingEnabled(True)
+        self.storage_total.setText(f'Total known model files: {file_size(physical_bytes(all_files))}')
+        self.sync_delete_button()
+
+    def selected_models(self):
+        return {item.data(Qt.UserRole) for item in self.table.selectedItems()
+                if item.column() == 0 and item.data(Qt.UserRole)}
+
+    def removal_idle(self):
+        return not (self.window.busy or getattr(self.window, 'contact_saving', False))
+
+    def sync_delete_button(self):
+        selected = self.selected_models()
+        self.remove_button.setEnabled(bool(selected) and selected <= getattr(self, 'removable', set())
+                                      and self.removal_idle())
+
+    def confirm_removal(self):
+        from .model_manager import file_size, physical_bytes, removal_plan, remove_models, workflow_name
+        from .models import BY_KEY
+        keys = self.selected_models()
+        if not keys or not keys <= self.removable or not self.removal_idle():
+            return
+        try:
+            plan = removal_plan(keys)
+            shared = [key for key in keys if len(self.consumers[key]) > 1]
+            names = sorted({workflow_name(workflow) for key in keys for workflow in self.consumers[key]})
+            models = [BY_KEY[key] for key in sorted(keys)]
+            summary = ', '.join(model.name for model in models[:3])
+            if len(models) > 3:
+                summary += f', and {len(models) - 3} more'
+            dialog = QMessageBox(QMessageBox.Warning, 'Delete installed models?', '', QMessageBox.Cancel, self)
+            dialog.setTextFormat(Qt.PlainText)
+            warning = 'Shared models will be removed for all listed workflows.\n' if shared else ''
+            dialog.setText(f'Delete {summary}?\n\n' + warning
+                           + 'Affected workflows: ' + (', '.join(names) or 'Other registered model') + '\n'
+                           + 'Estimated disk space reclaimed: ' + file_size(physical_bytes(plan, reclaim=True)))
+            dialog.setInformativeText('Re-download or import these models from their workflow tabs when needed. '
+                                      'Reconstruction and some exports may require them again.')
+            details = [f'{model.name} — {self.usage_text(model.key)}' for model in models]
+            dialog.setDetailedText('\n'.join((*details, '', *(str(item.path) for item in plan))))
+            remove = dialog.addButton('Delete Models', QMessageBox.DestructiveRole)
+            dialog.setDefaultButton(QMessageBox.Cancel)
+            dialog.setEscapeButton(QMessageBox.Cancel)
+            dialog.exec()
+            if dialog.clickedButton() != remove or not self.removal_idle():
+                return
+            remove_models(keys, plan)
+        except (OSError, ValueError, TypeError, KeyError, RuntimeError) as error:
+            QMessageBox.warning(self, 'Model removal', str(error))
+        self.window.update_readiness()
         self.refresh()
 
     def refresh(self):
-        from .models import STAGE_REQUIREMENTS
+        if self.inventory_tab:
+            self.refresh_inventory()
+            self._row_state = (self.window.busy, id(self.window.process), self.removal_idle())
+            return
+        self.table.setRowCount(len(self.models))
+        self.removable = set()
         for i, model in enumerate(self.models):
             name = model.name + (" (Optional: HTD / 2D)" if self.tool.key == "gvhmr" and model.key == "pva" else "")
-            if self.tool.key=='pear' and model.key in STAGE_REQUIREMENTS['pear_align']:name+=' (Optional: Camera Align)'
+            if self.tool.key == "vidihand2" and model.key == "flow_vggt":
+                name += " (Automatic / Moving)"
             available = ready(model)
+            files = self.inspect_model_files(model)
+            if files and all(item is not None for item in files) and model.key not in MODEL_FILES:
+                self.removable.add(model.key)
             status = ("Ready (in place)" if model.key in MODEL_FILES else "Ready") if available else "Missing"
-            for column, text in ((0, name), (1, status)):
+            for column, text in ((0, name), (1, self.usage_text(model.key)), (2, status)):
                 item = self.table.item(i, column)
                 if item is None:
                     item = QTableWidgetItem(); self.table.setItem(i, column, item)
                 item.setText(text)
-                if column==0:item.setToolTip(str(model.path))
-                item.setForeground(QColor("#d5d5d5" if available else "#ffb45c"))
+                if column == 0:
+                    item.setData(Qt.UserRole, model.key)
+                item.setToolTip(str(model.path) if column == 0 else text)
+                item.setForeground(QColor(theme_color("#d5d5d5" if available else "#ffb45c")))
                 font = item.font(); font.setBold(not available); item.setFont(font)
-            cell = self.table.cellWidget(i, 2)
+            cell = self.table.cellWidget(i, 3)
             if cell is None or cell.property("model_key") != model.key:
                 cell = QWidget(); cell.setProperty("model_key", model.key)
                 row = QHBoxLayout(cell); row.setContentsMargins(0, 0, 0, 0)
@@ -275,29 +454,45 @@ class ModelsDialog(QDialog):
                 cell.local.setToolTip(tooltip_text("Choose a model file you already downloaded. The app checks it before replacing any existing file, then copies it or uses it where it is."))
                 cell.local.clicked.connect(lambda checked=False, key=model.key: self.import_local_model(key))
                 row.addWidget(cell.local)
-                self.table.setCellWidget(i, 2, cell)
+                self.table.setCellWidget(i, 3, cell)
             if cell.automatic is not None:
                 cell.automatic.setEnabled(not self.window.busy and not available)
             cell.manual.setEnabled(True)
             cell.local.setEnabled(not self.window.busy)
         self.download_all.setEnabled(not self.window.busy and bool(self.pending_downloads()))
-        self._row_state = (self.window.busy, id(self.window.process))
+        self.sync_delete_button()
+        self._row_state = (self.window.busy, id(self.window.process), self.removal_idle())
 
     def showEvent(self, event):
         super().showEvent(event)
-        self.refresh(); self.sync_task_status()
+        from .model_manager import recover_removal
+        if self.removal_idle():
+            try:
+                if recover_removal():
+                    self.window.update_readiness()
+            except (OSError, ValueError, TypeError, KeyError, RuntimeError) as error:
+                QMessageBox.warning(self, 'Model removal recovery', str(error))
+        self.refresh()
+        self.sync_task_status()
         self.status_timer.start()
 
     def hideEvent(self, event):
         self.status_timer.stop()
         super().hideEvent(event)
 
+    def sync_progress_visibility(self):
+        show_tasks = not self.inventory_tab or self.window.busy
+        self.task_status.setVisible(show_tasks)
+        self.task_progress.setVisible(show_tasks)
+        self.cancel_task.setVisible(show_tasks)
+
     def sync_task_status(self):
         # Poll only cheap GUI state; filesystem readiness is refreshed once per
         # worker transition, never on each progress update or every timer tick.
         w = self.window
-        row_state = (w.busy, id(w.process))
+        row_state = (w.busy, id(w.process), self.removal_idle())
         if row_state != self._row_state:
+            self.sync_progress_visibility()
             self.refresh()
         setup = w.current_stage in {"download", "import_model"}
         if w.busy and setup:
@@ -316,7 +511,7 @@ class ModelsDialog(QDialog):
                 index = min(self._batch_total, max(1, self._batch_total - len(w.jobs)))
                 message = f"Model {index}/{self._batch_total}: " + message
             self.task_status.setPlainText(message if len(message) <= 4096 else message[:4096] + "\nSee Console for the complete message.")
-            self.task_status.setStyleSheet(
+            set_appearance_style(self.task_status,
                 'QTextBrowser { font-family:"' + QApplication.font().family() +
                 '"; font-size:12px; padding:4px;' +
                 ('color:#ffb45c;' if w.failed else '') + ' }')
@@ -348,8 +543,14 @@ class ModelsDialog(QDialog):
             self.sync_task_status()
 
     def pending_downloads(self):
-        return [model for model in self.models
-                if model.key != 'sam31_people' and (model.drive_id or model.download_url) and not ready(model)]
+        from .flow_hamer import MODEL_KEYS
+        if self.inventory_tab:
+            return []
+        excluded = {'sam31_people', 'rife49'}
+        if self.tool.key == 'flowhmr' and not self.window.flow_hamer.isChecked():
+            excluded.update(MODEL_KEYS)
+        return [model for model in self.models if model.key not in excluded
+                and (model.drive_id or model.download_url) and not ready(model)]
 
     def start_download_all(self):
         if self.window.busy:
@@ -382,13 +583,13 @@ class ModelsDialog(QDialog):
             raise ValueError("This model is not part of the selected motion tool.")
         model = BY_KEY[key]
         name, _ = QFileDialog.getOpenFileName(picker_parent or self, 'Import ' + model.name, '',
-            ('PEAR assets (assets.zip);;All files (*)' if key=='pear_geometry' else f'Model file ({Path(model.relative).name});;All files (*)'))
+            f'Model file ({Path(model.relative).name});;All files (*)')
         if not name:
             return
         arguments = ['--model', key, '--video', name]
         from .paths import MODELS
         # Anything outside the model's models-folder path can be copied there or used where it is.
-        if key != 'pear_geometry' and Path(name).resolve() != (MODELS / model.relative).resolve():
+        if Path(name).resolve() != (MODELS / model.relative).resolve():
             box = QMessageBox(picker_parent or self)
             box.setWindowTitle('Import ' + model.name)
             box.setText('Use this file where it is, or copy it into the models folder?')
@@ -410,18 +611,18 @@ class ModelsDialog(QDialog):
 from .character_ui import CharacterWorkspace
 from .mamma_ui import MammaWorkspace
 from .prompthmr_ui import PromptHMRWorkspace
-from .pear_ui import PearWorkspace
 from .preview_export_ui import PreviewExportWorkspace
 
-class MainWindow(PreviewExportWorkspace,PearWorkspace,GemXWorkspace,PromptHMRWorkspace,MammaWorkspace,CharacterWorkspace,ModelWorkspace,ProjectSaving,PeopleWorkspace,StreamWorkspace,FaceWorkspace,QMainWindow):
+class MainWindow(FirstPersonWorkspace,PreviewExportWorkspace,GemXWorkspace,PromptHMRWorkspace,MammaWorkspace,CharacterWorkspace,ModelWorkspace,ProjectSaving,PeopleWorkspace,StreamWorkspace,FaceWorkspace,QMainWindow):
     def __init__(self, video: Path | None = None):
         super().__init__()
         self.setWindowTitle("RGB MoCap | Motion Workspace")
-        self.resize(1440, 880)
         self.setMinimumSize(1100, 700)
+        available = self.screen().availableGeometry()
+        self.resize(min(ui_px(1440), max(self.minimumWidth(), available.width() - 16)),
+                    min(ui_px(880), max(self.minimumHeight(), available.height() - 40)))
         self.video_path = None
         self.init_mamma()
-        self.init_pear()
         self.project = None
         self.workspace_root=None
         self._workspace_loading=False
@@ -497,18 +698,17 @@ class MainWindow(PreviewExportWorkspace,PearWorkspace,GemXWorkspace,PromptHMRWor
         # Initialize the same model-specific visibility used on selector changes.
         # Otherwise the empty GVHMR stack reserves the FlowHMR page height.
         self.select_model()
+        self._reset_starting_settings = False
+        self.apply_default_settings()
         if video:
             self.load_video(video)
 
     @read_only_checks
     def update_readiness(self):
         self.export_preview_action.setEnabled(self.preview_export_available())
-        self.track_face.setVisible(not self._pear_active)
-        self.face_overlay.setVisible(not self._pear_active)
         self.track_face.setEnabled(not self.busy and not self.contact_saving)
-        if self._pear_active:
-            if hasattr(self,'camera_tools'):self.camera_tools.sync()
-            self.pear_sync_controls();return
+        cache = getattr(self, '_face_playback', None)
+        self.update_neutral_face_controls(cache.archive if cache else None)
         if getattr(self,'_readiness_depth',0):
             self._readiness_pending=True
             return
@@ -529,13 +729,23 @@ class MainWindow(PreviewExportWorkspace,PearWorkspace,GemXWorkspace,PromptHMRWor
         if tool.key=='flowhmr' and self.flow_sampling.currentData()==-1:required.discard('flow_vggt')
         if tool.key=='mamma' and self.mamma_camera_mode.currentData()=='manual':required.difference_update(('flow_vggt','pear_geocalib'))
         if tool.key=='prompthmr' and self.prompthmr_camera.currentData()=='moving':required.update(STAGE_REQUIREMENTS['prompthmr_camera_assets'])
+        if tool.key=='vidihand2' and self.first_person_camera.currentData()=='automatic':
+            required.update(STAGE_REQUIREMENTS['flow_camera'])
         unavailable = [BY_KEY[key] for key in sorted(required) if not ready(BY_KEY[key])]
         count = len(required) - len(unavailable)
-        text = f"{tool.label}: {count}/{len(required)} models ready"
+        scope = "managed files" if tool.key == "vidihand2" else "required files"
+        text = f"{tool.label} {scope} ready: {count}/{len(required)}"
         if unavailable:
-            noun = "model" if len(unavailable) == 1 else "models"
-            text += f"\nWarning: {len(unavailable)} required {noun} missing.\nOpen Model Manager to download or import."
-        self.readiness.setStyleSheet("color:#ffb45c; font-weight:600;" if unavailable else "")
+            if tool.key == "vidihand2":
+                if any(model.key == 'flow_vggt' for model in unavailable):
+                    text += "\nAutomatic / Moving requires VGGT-Omega."
+                if any(model.key != 'flow_vggt' for model in unavailable):
+                    text += "\nExisting ViDiHand2 runtime checkpoints can also be used."
+                text += "\nOpen Model Manager to download or import."
+            else:
+                noun = "model" if len(unavailable) == 1 else "models"
+                text += f"\nWarning: {len(unavailable)} required {noun} missing.\nOpen Model Manager to download or import."
+        set_appearance_style(self.readiness, "color:#ffb45c; font-weight:600;" if unavailable else "")
         self.readiness.setToolTip(tooltip_text("Missing required models:\n" + "\n".join(model.name for model in unavailable) if unavailable else ""))
         self.readiness.setText(text)
         for button in (self.models_button, self.analyze_button, self.run_button):
@@ -563,7 +773,12 @@ class MainWindow(PreviewExportWorkspace,PearWorkspace,GemXWorkspace,PromptHMRWor
         character=self.selected_character()
         self.export_action.setText('Export Character...' if character else 'Export...')
         self.export_action.setEnabled(not self.busy and (bool(character.get('takes')) and not character.get('needs_retarget') if character else self.source_export_available()))
-        self.export_action.setToolTip(tooltip_text("Choose a character export format and whether to include its mesh. PMX characters also support VMD motion." if character else "Export the current take or all takes of checked people as FBX, BVH or a portable Blender project."))
+        export_tip = "Export the current take or all takes of checked people as FBX, BVH or a portable Blender project."
+        if character:
+            export_tip = "Choose a character export format and whether to include its mesh. PMX characters also support VMD motion."
+        elif tool.key == 'vidihand2':
+            export_tip = "Export the saved first-person skeleton as FBX."
+        self.export_action.setToolTip(tooltip_text(export_tip))
         self.play_button.setEnabled(self.info is not None and self.video_readable)
         for action in self.open_actions:
             action.setEnabled(not self.busy)
@@ -571,6 +786,7 @@ class MainWindow(PreviewExportWorkspace,PearWorkspace,GemXWorkspace,PromptHMRWor
         self.mesh_button.setEnabled(self.preview_preparation_available())
         self.import_character_action.setEnabled(not self.busy and not self.contact_saving)
         self.flow_sampling.setEnabled(not self.busy)
+        self.flow_vggt_opt.setEnabled(not self.busy and self.flow_sampling.currentData()!=-1)
         self.fast_sam.setEnabled(not self.busy and not self.flow_hamer.isChecked())
         self.flow_hand_stride4.setEnabled(not self.busy and not self.flow_hamer.isChecked())
         self.flow_hamer.setEnabled(not self.busy)
@@ -585,6 +801,7 @@ class MainWindow(PreviewExportWorkspace,PearWorkspace,GemXWorkspace,PromptHMRWor
         self.sync_mamma_controls()
         self.sync_prompthmr_controls()
         self.sync_gemx_controls()
+        self.sync_first_person_controls()
         if hasattr(self,'camera_tools'):self.camera_tools.sync()
 
     def sync_correction_floor_preview(self):
@@ -604,7 +821,6 @@ class MainWindow(PreviewExportWorkspace,PearWorkspace,GemXWorkspace,PromptHMRWor
             dialog.deleteLater()
 
     def select_model(self, *_):
-        if self.pear_select_model():return
         tool = MOTION_TOOLS[self.model_choice.currentData()]
         if self.workspace_root is not None and not self._workspace_loading and tool.key!=getattr(self,'_selected_tool',None):
             if self.busy or self.contact_saving:
@@ -655,6 +871,7 @@ class MainWindow(PreviewExportWorkspace,PearWorkspace,GemXWorkspace,PromptHMRWor
         self.update_readiness()
 
     def selected_result(self, correction=None):
+        if self.model_choice.currentData()=="vidihand2":return "initial"
         gvhmr=self.model_choice.currentData()=='gvhmr'
         return result_kind(gvhmr and self.htd_refine.isChecked(),gvhmr and self.footmr_refine.isChecked(),
             self.motion_correction.isChecked() if correction is None else correction,
@@ -664,14 +881,13 @@ class MainWindow(PreviewExportWorkspace,PearWorkspace,GemXWorkspace,PromptHMRWor
         self.set_active_result(self.selected_result())
 
     def source_export_available(self):
-        if self._pear_active or self.project is None:
+        if self.project is None:
             return False
         if self.people_state and any(person.get('takes') for person in self.people_state['people']):
             return True
         return self.current_export() is not None
 
     def current_export(self):
-        if self._pear_active:return None
         info=self.contact_tracks.get(base_result(self.active_result))
         if self.active_result.startswith('corrected_') and (self.contact_saving or (info and info.get('unsaved'))):return None
         # selected_export checks source, correction and target receipts itself.
@@ -686,7 +902,7 @@ class MainWindow(PreviewExportWorkspace,PearWorkspace,GemXWorkspace,PromptHMRWor
         if hasattr(self,'camera_tools'):self.camera_tools.canvas.update()
 
     def preview_preparation_available(self):
-        if self.model_choice.currentData()=='gemx':return False
+        if self.model_choice.currentData() in ('gemx','vidihand2'):return False
         if self.project is None or self.busy or self.contact_saving:return False
         if not (self.project/RESULTS[base_result(self.active_result)][0]).is_file():return False
         info=self.contact_tracks.get(base_result(self.active_result),{})
@@ -697,22 +913,25 @@ class MainWindow(PreviewExportWorkspace,PearWorkspace,GemXWorkspace,PromptHMRWor
         return ((self.project/RESULTS[self.active_result][0]).is_file()
                 and result_is_current(self.project,self.active_result))
 
-    def prepare_target_preview(self):
-        if self.model_choice.currentData()=='gemx':return
-        if self.project is None or self.busy or self.contact_saving:return
+    def prepare_target_preview(self, *, projects=None):
+        if self.model_choice.currentData()=='gemx':return False
+        if self.project is None or self.busy or self.contact_saving:return False
         from .mixamo_data import current
-        projects=[self.project]
-        if self.people_state:
-            from .people_store import safe_child
-            projects += [safe_child(self.people_root,take['project']) for person in self.people_state['people']
-                if person.get('checked') for take in person.get('takes',[])]
+        if projects is None:
+            projects=[self.project]
+            if self.people_state:
+                from .people_store import safe_child
+                projects += [safe_child(self.people_root,take['project']) for person in self.people_state['people']
+                    if person.get('checked') for take in person.get('takes',[])]
         jobs=[]
         for project in dict.fromkeys(projects):
             from .flow_placement import needs_update
             placement_old=self.model_choice.currentData()=='flowhmr' and needs_update(project)
             if (project/RESULTS[base_result(self.active_result)][0]).is_file() and (placement_old or result_is_current(project,self.active_result) and not current(project,self.active_result)):
                 jobs.append(('rig',['--project',str(project),'--result',self.active_result]))
-        if jobs:self.start_jobs(jobs)
+        if jobs:
+            self.start_jobs(jobs)
+        return bool(jobs)
 
     def open_model_manager(self):
         dialog = ModelsDialog(self)
@@ -744,10 +963,6 @@ class MainWindow(PreviewExportWorkspace,PearWorkspace,GemXWorkspace,PromptHMRWor
         self.update_readiness()
 
     def choose_video(self):
-        if self._pear_active:
-            names,_=QFileDialog.getOpenFileNames(self,'Open PEAR Camera Videos','', 'Videos (*.mp4 *.mov *.avi *.mkv *.webm)')
-            if names:self.load_pear_videos(names)
-            return
         if self.model_choice.currentData()=='mamma':
             names,_=QFileDialog.getOpenFileNames(self,'Open MAMMA Camera Videos','', 'Videos (*.mp4 *.mov *.avi *.mkv *.webm)')
             if names:self.load_mamma_videos(names)
@@ -757,7 +972,6 @@ class MainWindow(PreviewExportWorkspace,PearWorkspace,GemXWorkspace,PromptHMRWor
             self.load_video(Path(name))
 
     def load_video(self, path):
-        if self._pear_active:return self.load_pear_videos([path])
         if self.model_choice.currentData()=='mamma':
             return self.load_mamma_videos([path])
         try:
@@ -768,16 +982,14 @@ class MainWindow(PreviewExportWorkspace,PearWorkspace,GemXWorkspace,PromptHMRWor
             self.clear_preview()
             self.reset_people()
             self.motion_view.auto_fit = True
+            self.clear_first_person_calibration()
             self.video_path, self.project, self.info = path, None, None
+            self._restore_arm_lengths_for=None
+            self.restore_arm_lengths()
+            self._rife_source_fps = 0
+            self.rife_interpolation.setChecked(False)
             self.setWindowTitle('RGB MoCap | Motion Workspace')
-            self.flow_sampling.setCurrentIndex(self.flow_sampling.findData(0))
-            self.fast_sam.setChecked(True)
-            self.flow_batch4.setChecked(True)
-            self.flow_gpu_crop.setChecked(True)
-            self.flow_hand_stride4.setChecked(True)
-            self.flow_hamer.setChecked(False)
-            self.exmr_camera.setCurrentIndex(0)
-            self.exmr_smoothing.setChecked(True)
+            self.restore_workflow_options({})
             self.camera_tools.restore_background({})
             self.handflow_refine.blockSignals(True)
             self.handflow_refine.setChecked(self.model_choice.currentData()=='gvhmr')
@@ -789,6 +1001,7 @@ class MainWindow(PreviewExportWorkspace,PearWorkspace,GemXWorkspace,PromptHMRWor
                 option.blockSignals(False)
             self.active_result = self.selected_result()
             self.restore_correction_options({})
+            self.apply_default_settings()
             self.source_offset = self.source_end = 0.0
             self.video_readable = False
             self.slider.setRange(0, 0)
@@ -799,13 +1012,12 @@ class MainWindow(PreviewExportWorkspace,PearWorkspace,GemXWorkspace,PromptHMRWor
             QMessageBox.warning(self, "Video Error", str(error))
 
     def video_ready(self, info):
-        if self.pear_restore_media_ready():return
-        if self.pear_video_ready(info):return
         if self.mamma_video_ready(info):return
         self.video_readable = True
         self.slider.set_media(self.info["fps"] if self.info else info["fps"])
         if self.project is None and not self._workspace_video_reference:
             self.info = info
+            self._rife_source_fps = info['fps']
             self.slider.setRange(0, max(0, info["frames"] - 1))
             self.source_offset, self.source_end = 0.0, info["duration"]
             self.slider.reset_trim()
@@ -836,14 +1048,11 @@ class MainWindow(PreviewExportWorkspace,PearWorkspace,GemXWorkspace,PromptHMRWor
                 if root is None:
                     raise ValueError('This project uses the previous folder format. Open its video to create a new model-folder project.')
                 if self.load_project(project) and project!=root:
-                    self.restore_track_face(read(root).get('view',{}).get('track_face',False))
+                    self.restore_track_face(self.saved_track_face(read(root).get('view',{})))
             except (OSError,ValueError,KeyError) as error:self.status.setText('Cannot open project: '+str(error))
 
     @batch_readiness
-    def load_project(self, project):
-        if self._pear_active:
-            self.pear_leave()
-            self.model_choice.blockSignals(True);self.model_choice.setCurrentIndex(self.model_choice.findData(self._selected_tool));self.model_choice.blockSignals(False)
+    def load_project(self, project, *, keep_current_options=False):
         from .project_workspace import is_workspace
         if is_workspace(project):return self.open_workspace(project)
         from .project_storage import project_to_open, source_video
@@ -858,6 +1067,8 @@ class MainWindow(PreviewExportWorkspace,PearWorkspace,GemXWorkspace,PromptHMRWor
             self.status.setText(str(error))
             return False
         manifest = json.loads((project / "project.json").read_text(encoding="utf-8"))
+        self._rife_source_fps = float(manifest.get('source', {}).get('fps') or 0)
+        self.rife_interpolation.setChecked(bool(manifest.get('interpolation')))
         if manifest.get('pipeline',{}).get('model')=='prompthmr':
             group=(project/manifest.get('people_root','.')).resolve()
             if (group/'prompthmr_pending.json').exists():
@@ -871,16 +1082,29 @@ class MainWindow(PreviewExportWorkspace,PearWorkspace,GemXWorkspace,PromptHMRWor
         self.stop_playback()
         self.clear_preview()
         self.motion_view.auto_fit = True
+        if not keep_current_options and project != self.project:
+            self.clear_first_person_calibration()
         self.project = project
-        self.camera_tools.restore_background({})
+        camera_background = self.camera_tools.background_options() if keep_current_options else {}
+        self.camera_tools.restore_background(camera_background)
         self.workspace_project_loaded(project,manifest)
         from .project_storage import storage_root
         saved_root=storage_root(project,manifest)
         self.setWindowTitle('RGB MoCap | '+(saved_root.name if saved_root else 'Motion Workspace'))
         pipeline = manifest.get("pipeline", {})
-        from .flow_camera import saved_interval
+        self._restore_arm_lengths_for=None
+        if pipeline.get("model")=="vidihand2" and not keep_current_options:
+            camera_mode=manifest.get("vidihand_camera_mode","automatic")
+            self.first_person_camera.setCurrentIndex(max(0,self.first_person_camera.findData(camera_mode)))
+            self._restore_arm_lengths_for=project
+            self.restore_arm_lengths()
+        pending_result = (self.selected_result() if keep_current_options and
+                          pipeline.get('model', 'gvhmr') == self._selected_tool else None)
+        from .flow_camera import saved_camera_options
         from .flow_sam import saved_options
+        from .vggt_camera_opt import enabled as vggt_opt_enabled
         flow=saved_options(project,manifest)
+        camera_options=saved_camera_options(project,manifest)
         self.flow_hamer.setChecked(False)
         self.fast_sam.setChecked(flow['fast_sam'])
         self.flow_batch4.setChecked(flow['sam_batch4'])
@@ -891,7 +1115,8 @@ class MainWindow(PreviewExportWorkspace,PearWorkspace,GemXWorkspace,PromptHMRWor
         exmr=saved_exmr(project,manifest)
         self.exmr_camera.setCurrentIndex(self.exmr_camera.findData(exmr['static_camera']))
         self.exmr_smoothing.setChecked(exmr['smoothing']=='global')
-        self.flow_sampling.setCurrentIndex(max(0,self.flow_sampling.findData(saved_interval(project,manifest))))
+        self.flow_sampling.setCurrentIndex(max(0,self.flow_sampling.findData(camera_options.get('camera_interval',0))))
+        self.flow_vggt_opt.setChecked(vggt_opt_enabled(camera_options))
         self.model_choice.blockSignals(True)
         self.model_choice.setCurrentIndex(self.model_choice.findData(pipeline.get('model','gvhmr')))
         self.model_choice.blockSignals(False)
@@ -902,6 +1127,10 @@ class MainWindow(PreviewExportWorkspace,PearWorkspace,GemXWorkspace,PromptHMRWor
         has_motion = has_refined or any((project / name).exists() for name in ("hmr4d_results.pt", "initial_joints.npz"))
         result = pipeline.get("result", "refined" if has_refined else "initial")
         saved_selection=bool(pipeline.get('result'))
+        if not saved_selection and not has_motion and pending_result is not None:
+            # Preparing or finding people can reload a clip before it has any saved result.
+            result = pending_result
+            saved_selection = True
         self.handflow_refine.blockSignals(True)
         self.handflow_refine.setChecked(has_handflow(result) if has_motion or saved_selection else pipeline.get('model','gvhmr')=='gvhmr')
         self.handflow_refine.blockSignals(False)
@@ -955,7 +1184,8 @@ class MainWindow(PreviewExportWorkspace,PearWorkspace,GemXWorkspace,PromptHMRWor
         return True
 
     def seek(self, index):
-        self.pear_seek(index)
+        if index and self.motion_view.first_person_camera_edit is not None:
+            self.cancel_first_person_camera_edit()
         self.frame_number.blockSignals(True)
         self.frame_number.setValue(index + 1)
         self.frame_number.blockSignals(False)
@@ -985,8 +1215,6 @@ class MainWindow(PreviewExportWorkspace,PearWorkspace,GemXWorkspace,PromptHMRWor
             self.clip_label.setText("Clip: no video")
 
     def present_frame(self, index):
-        if self._pear_active:
-            self.pear_submit();return
         # 3D and overlays advance only when the corresponding decoded image is ready.
         self.motion_view.index = index
         self.motion_view.scene_time=self.source_offset+index/(self.info['fps'] if self.info else 30)
@@ -1005,6 +1233,8 @@ class MainWindow(PreviewExportWorkspace,PearWorkspace,GemXWorkspace,PromptHMRWor
         self.play_clock.start()
         self.presented_times.clear()
         first, end = self.slider.clip_in, self.slider.clip_out
+        if not self.loop_playback.isChecked() and not first <= self.play_anchor < end:
+            self.play_anchor = first
         length = max(1, end - first)
         self.play_cycle, local_frame = divmod(self.play_anchor - first, length)
         if self.timer.isActive() and self.info:
@@ -1019,7 +1249,6 @@ class MainWindow(PreviewExportWorkspace,PearWorkspace,GemXWorkspace,PromptHMRWor
             self.preview_audio.pause()
         self.timer_resolution.release()
         self.set_playback_indicator(False)
-        self.pear_playback_stopped()
 
     def set_playback_indicator(self, playing):
         label = "Pause" if playing else "Play"
@@ -1028,17 +1257,17 @@ class MainWindow(PreviewExportWorkspace,PearWorkspace,GemXWorkspace,PromptHMRWor
         self.play_button.setAccessibleName(label)
 
     def step_frames(self, amount):
-        if self._pear_active and self.pear_using_webcams():return
         self.stop_playback()
         self.slider.setValue(max(0, min(self.slider.maximum(), self.slider.value() + amount)))
 
     def toggle_play(self):
-        if self._pear_active and self.pear_using_webcams():return
         if self.timer.isActive():
             self.stop_playback()
         elif self.video_path and self.info and self.video_readable:
-            if not self.slider.clip_in <= self.slider.value() < self.slider.clip_out:
-                self.slider.setValue(self.slider.clip_in)
+            first, end = self.slider.clip_in, self.slider.clip_out
+            current = self.slider.value()
+            if not first <= current < end or (not self.loop_playback.isChecked() and current == end - 1):
+                self.slider.setValue(first)
             self.timer_resolution.acquire()
             self.reset_play_clock()
             self.timer.start(max(1, math.ceil(1000 / (self.info['fps'] * self.play_speed.currentData()))))
@@ -1061,25 +1290,36 @@ class MainWindow(PreviewExportWorkspace,PearWorkspace,GemXWorkspace,PromptHMRWor
         if not self.timer.isActive() or self.info is None or not self.video_readable:
             return
         elapsed = self.play_clock.nsecsElapsed() / 1e9
-        rate = self.info["fps"] * self.play_speed.currentData()
-        target = self.slider.clip_in + playback_frame(self.play_anchor - self.slider.clip_in,
-                                elapsed, self.info["fps"], self.slider.clip_out - self.slider.clip_in,
-                                self.play_speed.currentData())
+        fps, speed = self.info["fps"], self.play_speed.currentData()
+        rate = fps * speed
+        first, end = self.slider.clip_in, self.slider.clip_out
+        elapsed_frames = math.floor(elapsed * rate + 1e-8)
+        frame = self.play_anchor + elapsed_frames
+        loop = self.loop_playback.isChecked()
+        if loop:
+            target = first + playback_frame(self.play_anchor - first, elapsed, fps, end - first, speed)
+        else:
+            target = min(frame, end - 1)
         self.playback_tick = True
         try:
             self.slider.setValue(target)
         finally:
             self.playback_tick = False
-        elapsed_frames = math.floor(elapsed * rate + 1e-8)
+        if not loop and frame >= end:
+            self.stop_playback()
+            return
         if self.preview_audio is not None:
-            cycle = (self.play_anchor - self.slider.clip_in + elapsed_frames) // (self.slider.clip_out - self.slider.clip_in)
-            self.preview_audio.sync(target / self.info['fps'], looping=cycle != self.play_cycle)
+            cycle = (frame - first) // (end - first)
+            self.preview_audio.sync(target / fps, looping=loop and cycle != self.play_cycle)
             self.play_cycle = cycle
         next_deadline = (elapsed_frames + 1) / rate
         remaining = next_deadline - self.play_clock.nsecsElapsed() / 1e9
         self.timer.start(max(1, math.ceil(remaining * 1000)))
 
     def shutdown_preview(self):
+        self.close_face_playback()
+        self._stream_timer.stop()
+        self.close_stream()
         if hasattr(self,'camera_tools'):self.camera_tools.close()
         self.shutdown_mamma()
         self.stop_playback()
@@ -1122,7 +1362,15 @@ class MainWindow(PreviewExportWorkspace,PearWorkspace,GemXWorkspace,PromptHMRWor
         if not discovery and self._single_actor and not self._single_actor['checked']:
             self.status.setText('Check Person 1 in the People list to reconstruct it.')
             return
-        if not discovery and self.input_person_jobs(stages,result):
+        interpolation = self.selected_interpolation()
+        if not discovery and self.people_state is not None:
+            manifest = json.loads((self.people_root / 'project.json').read_bytes())
+            if manifest.get('interpolation', '') != interpolation:
+                self.status.setText('Video interpolation changed. Run Find person again, then reconstruct the selected people.')
+                return
+            if self.input_person_jobs(stages, result):
+                return
+        if not self.ready_for_interpolation(interpolation):
             return
         unavailable = [model for stage in stages for model in ([] if self.model_choice.currentData()=='flowhmr' and stage=='flow_camera' and self.flow_sampling.currentData()==-1 else missing('flow_export' if self.model_choice.currentData()=='flowhmr' and stage in ('correct','export') else stage))]
         if 'sam31_people' not in stages and self.model_choice.currentData()=='flowhmr' and self.flow_hamer.isChecked():
@@ -1135,33 +1383,16 @@ class MainWindow(PreviewExportWorkspace,PearWorkspace,GemXWorkspace,PromptHMRWor
             self.open_model_manager()
             return
         first, end = self.processing_range()
-        prepare_args = ["--video", str(self.video_path), "--start", str(first), "--end", str(end)]
-        if self.workspace_root is not None:
-            prepare_args += ['--project',str(self.workspace_root)]
-        elif self.project is not None:
+        workspace = self.workspace_root
+        if workspace is None and self.project is not None:
             from .project_storage import storage_root
             if storage_root(self.project) is not None:
-                prepare_args += ['--project', str(self.project)]
-        if result or self.model_choice.currentData()!='gvhmr':
-            prepare_args+=['--motion-tool',self.model_choice.currentData()]
-        if result:
-            prepare_args += ["--result", result]
-            if result.startswith('corrected_') and not self.auto_floor.isChecked():
-                prepare_args += ['--floor',str(self.floor_height.value())]
-            if result.startswith('corrected_'):
-                prepare_args += ['--correction-preset',self.correction_preset.currentData(),
-                                 '--correction-mode',self.correction_mode.currentData(),
-                                 '--foot-lock',str(int(self.foot_lock.isChecked())),'--hand-lock',str(int(self.hand_lock.isChecked())),
-                                 '--pelvis-offset',str(self.pelvis_offset.value())]
-        jobs = [('prepare', prepare_args)]
-        for stage in stages:
-            arguments = None
-            if stage == 'sam31_people':
-                arguments = people_options
-            elif stage in {'export', 'flow_export', 'footmr', 'handflow', 'correct'} and result:
-                arguments = ['--result', result]
-            jobs.append((stage, arguments))
-        self.start_jobs(jobs)
+                workspace = self.project
+        from .workflow_jobs import video_jobs
+        correction = self.selected_correction_options() if result and result.startswith('corrected_') else None
+        self.start_jobs(video_jobs(self.video_path, first, end, self.model_choice.currentData(), stages,
+                                   result=result, correction=correction, workspace=workspace,
+                                   interpolation=interpolation, people_options=people_options))
 
     def run_analysis(self):
         self.input_jobs(["track", "pva"])
@@ -1171,6 +1402,7 @@ class MainWindow(PreviewExportWorkspace,PearWorkspace,GemXWorkspace,PromptHMRWor
         if tool.key=='mamma':return self.run_mamma()
         if tool.key=='prompthmr':return self.run_prompthmr()
         if tool.key=='gemx':return self.run_gemx()
+        if tool.key=='vidihand2':return self.run_first_person()
         if tool.key=='exmr' and self.people_root is not None:
             from .storage import atomic_json
             path=self.people_root/'project.json';state=json.loads(path.read_text(encoding='utf-8'))
@@ -1326,6 +1558,14 @@ class MainWindow(PreviewExportWorkspace,PearWorkspace,GemXWorkspace,PromptHMRWor
         os.environ[ENV]='1' if value else '0'
         self.log.append(message(value))
 
+    def remember_model_pick(self,index):
+        # Code changes the selector with signals blocked, so this is a user pick; skip it if select_model refused it.
+        model=self.model_choice.itemData(index)
+        if model!=self.model_choice.currentData():return
+        from .local_choices import remember_model
+        try:remember_model(model)
+        except (OSError,ValueError) as error:self.log.append('Cannot save the AI Motion Model choice: '+str(error))
+
     def start_jobs(self, jobs, refresh_characters=False):
         if self.busy:
             return
@@ -1432,12 +1672,13 @@ class MainWindow(PreviewExportWorkspace,PearWorkspace,GemXWorkspace,PromptHMRWor
                                    (f' · Elapsed {duration(elapsed)}' if elapsed is not None else ''))
             self.progress.setRange(0, 100)
             self.progress.setValue(0 if self.failed or self.cancelled else 100)
-            if self.current_stage in ('save_fbx','copy_bvh','save_blend','save_blend_scene'):
+            if self.current_stage in ('save_fbx','copy_bvh','save_blend','save_blend_scene','stream_reference'):
                 # Saving a derived file does not replace scene/preview data.
                 # Reloading the people scene here moves a following camera.
                 if not self.failed and not self.cancelled:
                     paths=getattr(self,'_motion_export_targets',[])
-                    self.status.setText('Motion export complete.'+(' '+paths[0] if len(paths)==1 else f' {len(paths)} files.' if paths else ''))
+                    message = 'Reference rig export complete.' if self.current_stage == 'stream_reference' else 'Motion export complete.'
+                    self.status.setText(message+(' '+paths[0] if len(paths)==1 else f' {len(paths)} files.' if paths else ''))
                     for path in paths:self.log.append('Exported: '+path)
                 self.update_readiness()
                 return
@@ -1476,9 +1717,8 @@ class MainWindow(PreviewExportWorkspace,PearWorkspace,GemXWorkspace,PromptHMRWor
             else:
                 self.next_character_refresh()
             return
-        from .queue_groups import join_single_pipeline
-        self.jobs = join_single_pipeline(self.jobs, self.project)
-        stage, arguments = self.jobs.pop(0)
+        from .workflow_jobs import next_job
+        stage, arguments, self.jobs = next_job(self.jobs, self.project)
         if stage in {'gvhmr', 'refine', 'footmr', 'handflow', 'correct',
                      'flow_camera', 'flow_features', 'flowhmr',
                      'exmr_preprocess', 'exmr_features', 'exmr'}:
@@ -1486,10 +1726,6 @@ class MainWindow(PreviewExportWorkspace,PearWorkspace,GemXWorkspace,PromptHMRWor
         if stage.startswith(('mamma_','prompthmr_')) or stage in ('flow_batch','exmr_batch','gvhmr_batch','gemx_reconstruct'):self._batch_has_motion=True
         self.current_stage = stage
         self._batch_inner_stage=stage
-        if arguments is None:
-            arguments = ["--project", str(self.project)]
-        elif stage in {"export", "footmr", "handflow", "correct", 'flow_export', 'sam31_people'} and "--project" not in arguments:
-            arguments = ["--project", str(self.project), *arguments]
         self.job_project = Path(arguments[arguments.index('--project')+1]) if '--project' in arguments else None
         if stage=='track':self.begin_single_tracking(self.job_project)
         if stage in {"download", "import_model"} and "--model" in arguments:
@@ -1521,7 +1757,10 @@ class MainWindow(PreviewExportWorkspace,PearWorkspace,GemXWorkspace,PromptHMRWor
         if stage=='gemx_reconstruct':
             self._batch_request=Path(arguments[arguments.index('--request')+1])
         try:
-            command = worker_command(stage, *arguments)
+            if stage in ("vidihand_track","vidihand_refit"):
+                command = self.first_person_command(self.job_project,refit=stage=="vidihand_refit")
+            else:
+                command = worker_command(stage, *arguments)
         except (OSError, ValueError, RuntimeError) as error:
             self.failed=True
             self.log.append(str(error))
@@ -1542,6 +1781,7 @@ class MainWindow(PreviewExportWorkspace,PearWorkspace,GemXWorkspace,PromptHMRWor
         environment.insert("RGB_MOCAP_COMPUTE_MODE", self.compute_mode.currentData())
         environment.insert('RGB_MOCAP_RESOURCE_SAFETY','1' if self._job_resource_safety else '0')
         environment.insert('RGB_MOCAP_FLOW_INTERVAL',str(self.flow_sampling.currentData()))
+        environment.insert('RGB_MOCAP_FLOW_VGGT_OPT','1' if self.flow_vggt_opt.isChecked() else '0')
         environment.insert('RGB_MOCAP_FLOW_FAST_SAM','1' if self.fast_sam.isChecked() else '0')
         environment.insert('RGB_MOCAP_FLOW_BATCH4','1' if self.flow_batch4.isChecked() else '0')
         environment.insert('RGB_MOCAP_FLOW_GPU_CROP','1' if self.flow_gpu_crop.isChecked() else '0')
@@ -1645,7 +1885,7 @@ class MainWindow(PreviewExportWorkspace,PearWorkspace,GemXWorkspace,PromptHMRWor
                 self.set_active_result('corrected_initial')
         elif kind in ('mamma_ready','prompthmr_ready','gemx_ready'):
             self.workspace_root=Path(event['root'])
-            self.load_project(Path(event['project']))
+            self.load_project(Path(event['project']), keep_current_options=True)
             self.set_active_result(event['result'])
         elif kind == "prepared":
             self._task_preparing=False
@@ -1658,7 +1898,7 @@ class MainWindow(PreviewExportWorkspace,PearWorkspace,GemXWorkspace,PromptHMRWor
                 from .storage import atomic_json
                 atomic_json(saved_root/'workspace_state.json',dict(version=1,name=saved_root.name,
                     active=self.project.resolve().relative_to(saved_root).as_posix(),frame=0,trim=None))
-            self.load_project(self.project)
+            self.load_project(self.project, keep_current_options=True)
         elif kind == 'project_saved':
             self._project_saved_root=Path(event['root'])
         elif kind == 'save_cancelled':
@@ -1737,10 +1977,8 @@ class MainWindow(PreviewExportWorkspace,PearWorkspace,GemXWorkspace,PromptHMRWor
             self.update_readiness()
 
     def cancel_job(self):
-        self.pear_leave()
         self._stream_timer.stop()
         self.close_stream()
-        self.pear_stop_scan()
         if self.character_process is not None:
             self.cancel_character();return
         if self.current_stage=='save_project' and getattr(self,'_project_save_request',None):
@@ -1748,6 +1986,9 @@ class MainWindow(PreviewExportWorkspace,PearWorkspace,GemXWorkspace,PromptHMRWor
             self.task_info.setText('Stopping...')
             self.status.setText('Cancelling project save...')
             self.cancel_button.setEnabled(False)
+            return
+        if self.current_stage in ('vidihand_track','vidihand_refit') and self.process is not None:
+            self.cancel_first_person()
             return
         from shiboken6 import isValid
         pending=getattr(self,'cancel_process',None)
@@ -1793,6 +2034,8 @@ class MainWindow(PreviewExportWorkspace,PearWorkspace,GemXWorkspace,PromptHMRWor
                 self.apply_preview()
 
     def clear_preview(self):
+        if self.motion_view.first_person_camera_edit is not None:
+            self.cancel_first_person_camera_edit()
         self._face_overlay_key=None
         self.motion_view.face_archive=None
         self.motion_view.face_surfaces.clear()
@@ -1851,6 +2094,9 @@ class MainWindow(PreviewExportWorkspace,PearWorkspace,GemXWorkspace,PromptHMRWor
             if not self.busy and signature!=self.preview_signature:self.refresh_results()
             return
         self.video_view.set_observations(data.arrays)
+        if self.model_choice.currentData()=="vidihand2":
+            self.apply_first_person_preview(data)
+            return
         display_kind=self.active_result
         corrected=display_kind.startswith('corrected_')
         native_soma=self.model_choice.currentData()=='gemx'
@@ -1983,6 +2229,11 @@ class MainWindow(PreviewExportWorkspace,PearWorkspace,GemXWorkspace,PromptHMRWor
             self.export_character(self.selected_character());return
         if self.busy or not self.source_export_available():
             self.status.setText('Selected motion is unavailable or has pending correction edits. Apply Correction / Prepare Preview before exporting.');return
+        if self.model_choice.currentData()=="vidihand2":
+            from .person_names import export_stem
+            self._source_export_options={"format":"fbx"}
+            self.export_source_take(self.project,self.current_export(),export_stem("ViDiHand2 Arms"))
+            return
         from .source_export_dialog import SourceExportDialog
         people=self.checked_people() if self.people_state is not None else []
         take_count=sum(len(person.get('takes',[])) for person in self.people_state['people']) if self.people_state else 0
@@ -2042,7 +2293,6 @@ class MainWindow(PreviewExportWorkspace,PearWorkspace,GemXWorkspace,PromptHMRWor
         rows=[]
         options=getattr(self,'_source_export_options',{})
         fmt = options.get('format', 'fbx')
-        compatible = fmt == 'fbx' and options.get('fbx_compatibility', False)
         combined = fmt == 'blend' and options.get('blend_layout') == 'combined'
         if fmt == 'blend':
             from .blend_export_ui import targets
@@ -2051,31 +2301,19 @@ class MainWindow(PreviewExportWorkspace,PearWorkspace,GemXWorkspace,PromptHMRWor
                 files = [(project, kind, source, target) for project, kind, source, _ in files]
             else:
                 files = targets(files)
+        from .workflow_jobs import export_row
         try:
-            for project,kind,source,target in files:
-                row=dict(project=str(project),kind=kind,source=str(source),target=str(target))
-                row['rig_name']=self.export_person_name(project)
-                row['prepend_tpose']=options.get('prepend_tpose',False)
-                row['export_face']=options.get('export_face',False)
-                row['face_format']=options.get('face_format','txt')
-                row['bvh_profile']=getattr(self,'_source_export_options',{}).get('bvh_profile','generic')
-                if compatible:row['fbx_compatibility']=True
-                if options.get('format') == 'fbx' and 'fbx_rest_pose' in options:
-                    row['fbx_rest_pose'] = options['fbx_rest_pose']
-                for key in ('place_at_origin','symmetric_rest'):
-                    row[key]=getattr(self,'_source_export_options',{}).get(key,False) and getattr(self,'_source_export_options',{}).get('format','fbx') in ('fbx','bvh')
-                row['origin_group']=str(Path(project).resolve())
+            for project, kind, source, target in files:
+                person_id = None
                 if self.people_state:
                     from .people_store import safe_child
                     for person in self.people_state['people']:
-                        if any(safe_child(self.people_root,t['project'])==Path(project).resolve() for t in person.get('takes',[])):
-                            row['origin_group']='person:'+str(person['id']);break
-                for key,default in (('animate_camera',True),('background_refine',False),('camera_translation_scale',1.)):
-                    row[key]=getattr(self,'_source_export_options',{}).get(key,default)
-                if self.people_root is not None:
-                    from .scene_export import context
-                    row['scene']=context(self.people_root,project)
-                rows.append(row)
+                        if any(safe_child(self.people_root, take['project']) == Path(project).resolve()
+                               for take in person.get('takes', [])):
+                            person_id = person['id']
+                            break
+                rows.append(export_row(project, kind, source, target, self.export_person_name(project),
+                                       options, people_root=self.people_root, person_id=person_id))
         except (OSError,ValueError,KeyError) as error:
             self.status.setText('Cannot export shared scene: '+str(error));return
         destinations = list(dict.fromkeys(target for _, _, _, target in files))
@@ -2117,8 +2355,7 @@ class MainWindow(PreviewExportWorkspace,PearWorkspace,GemXWorkspace,PromptHMRWor
     def dropEvent(self, event):
         urls = event.mimeData().urls()
         if urls and not self.busy:
-            if self._pear_active:self.load_pear_videos([Path(url.toLocalFile()) for url in urls])
-            elif self.model_choice.currentData()=='mamma':self.load_mamma_videos([Path(url.toLocalFile()) for url in urls])
+            if self.model_choice.currentData()=='mamma':self.load_mamma_videos([Path(url.toLocalFile()) for url in urls])
             else:self.load_video(Path(urls[0].toLocalFile()))
 
     def closeEvent(self, event):
@@ -2135,8 +2372,6 @@ class MainWindow(PreviewExportWorkspace,PearWorkspace,GemXWorkspace,PromptHMRWor
             worker = self.process
             if worker:
                 worker.waitForFinished(3000)
-        self.pear_leave()
-        self.pear_stop_scan()
         if self.character_process is not None:
             self.cancel_character();self.character_process.waitForFinished(5000)
         self.character_loader.close()

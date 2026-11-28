@@ -3,12 +3,30 @@ from pathlib import Path
 from threading import Condition
 import math
 import cv2
+from .theme import set_appearance_style
 from PySide6.QtCore import Qt, QSize, QThread, Signal
 from PySide6.QtGui import QImage, QPixmap, QIcon
 from PySide6.QtWidgets import (QWidget,QVBoxLayout,QGridLayout,QScrollArea,QToolButton,
-    QComboBox,QLabel,QPushButton,QFileDialog,QSizePolicy,QSpinBox,QDoubleSpinBox)
+    QComboBox,QLabel,QPushButton,QFileDialog,QSizePolicy,QSpinBox,QDoubleSpinBox,QCheckBox)
 from .mamma_inputs import video_paths, common_media, read_calibration, match_calibration, resolved_entries
 from .ui_refresh import batch_readiness
+from .vggt_camera_opt import DEFAULT_ENABLED, HELP, LABEL, enabled as vggt_opt_enabled
+
+
+def saved_camera_preview(root, project, state, entry):
+    """Resolve a take's display clip and offset without changing its source input."""
+    saved = next((row for row in state.get('mamma_preview_videos', [])
+                  if row['id'] == entry['id']), None)
+    if saved is not None:
+        path = (project / saved['path']).resolve()
+        if root is None or not path.is_relative_to(root.resolve()) or path == root.resolve():
+            raise ValueError('Invalid saved MAMMA preview camera path.')
+        if path.is_file():
+            return path, saved['first']
+    path = Path(entry['path'])
+    if path.is_file():
+        return path, state['start'] * state['fps']
+    return None, 0
 
 
 class CameraThumbnail(QToolButton):
@@ -67,7 +85,7 @@ class InputInspector(QThread):
                             im=cv2.resize(im,(max(1,round(w*scale)),max(1,round(h*scale))))
                             im=cv2.cvtColor(im,cv2.COLOR_BGR2RGB)
                             image=QImage(im.data,im.shape[1],im.shape[0],im.strides[0],QImage.Format_RGB888).copy()
-                            result.append((dict(id=path.stem,path=str(path),**({'file_stamp':[path.stat().st_size,path.stat().st_mtime_ns]} if kind=='pear_videos' else {}),metadata=dict(width=w,height=h,fps=fps,frames=frames,duration=frames/fps)),image))
+                            result.append((dict(id=path.stem,path=str(path),metadata=dict(width=w,height=h,fps=fps,frames=frames,duration=frames/fps)),image))
                         finally:cap.release()
                     if not self.obsolete(kind,token):common_media([e for e,image in result])
                 if not self.obsolete(kind,token):self.finished_input.emit(kind,token,result)
@@ -82,6 +100,8 @@ class MammaWorkspace:
         self.mamma_inspector=None;self.mamma_tokens={};self.mamma_pending=False
         self._mamma_restore=None;self._mamma_switching=False;self._mamma_resume=False
         self._mamma_primary_opening=False
+        self._mamma_thumbnail_paths=()
+        self._mamma_missing_sources=()
 
     def build_mamma_thumbnails(self,parent_layout):
         self.mamma_thumbnails=QScrollArea()
@@ -107,6 +127,11 @@ class MammaWorkspace:
         self.mamma_camera_mode.setToolTip('VGGT-Omega estimates fixed-camera placement. GeoCalib estimates background vertical direction before MAMMA 3D fitting. Manual uses your calibration without automatic gravity changes.')
         self.mamma_camera_mode.currentIndexChanged.connect(self.mamma_settings_changed)
         box.addWidget(self.mamma_camera_mode)
+        self.mamma_vggt_opt=QCheckBox(LABEL)
+        self.mamma_vggt_opt.setChecked(DEFAULT_ENABLED)
+        self.mamma_vggt_opt.setToolTip(HELP)
+        self.mamma_vggt_opt.toggled.connect(self.mamma_settings_changed)
+        box.addWidget(self.mamma_vggt_opt)
         self.mamma_camera_import=QPushButton('Import Camera Data...')
         self.mamma_camera_import.setToolTip('Load JSON or MAMMA YAML calibration for these videos. Camera names must match filenames without extensions; use original image sizes and metres. See docs/MAMMA.md for the format and docs/samples/mamma-camera-example.json for a synthetic example.')
         self.mamma_camera_import.clicked.connect(self.choose_mamma_calibration);box.addWidget(self.mamma_camera_import)
@@ -127,7 +152,7 @@ class MammaWorkspace:
         height_label.setToolTip(self.mamma_height.toolTip());box.addWidget(height_label)
         self.mamma_height.valueChanged.connect(self.mamma_settings_changed);box.addWidget(self.mamma_height)
         self.mamma_setup_notice=QLabel('MAMMA runtime required. Open Model Manager > Runtime Setup.')
-        self.mamma_setup_notice.setWordWrap(True);self.mamma_setup_notice.setStyleSheet('color:#ffb45c')
+        self.mamma_setup_notice.setWordWrap(True);set_appearance_style(self.mamma_setup_notice, 'color:#ffb45c')
         box.addWidget(self.mamma_setup_notice)
         page.setToolTip('Open synchronized, fixed-camera videos of the same performance. All videos share one trim range, starting at the same time. Select a thumbnail to change the preview camera.')
         self.model_pages.addWidget(page)
@@ -144,6 +169,8 @@ class MammaWorkspace:
         self.mamma_inputs=[];self.mamma_active_camera=0;self.mamma_pending=False;self._mamma_restore=None
         self._mamma_switching=False;self._mamma_resume=False
         self._mamma_primary_opening=False
+        self._mamma_thumbnail_paths=()
+        self._mamma_missing_sources=()
         if self.mamma_inspector:
             with self.mamma_inspector.condition:
                 for kind in ('videos','calibration'):
@@ -177,12 +204,26 @@ class MammaWorkspace:
             return
         self.mamma_pending=False
         if self.model_choice.currentData()!='mamma':self.update_readiness();return
-        entries=[e for e,image in result];info=common_media(entries)
         restore=self._mamma_restore;self._mamma_restore=None
-        if restore:
-            for entry,saved in zip(entries,restore.get('entries',[])):
-                if saved.get('media'):entry['media']=saved['media']
+        if restore and 'thumbnail_paths' in restore:
+            # Decoder metadata for prepared clips describe only the result range.
+            # Keep the original camera entries for reconstruction and project saving.
+            entries=restore['entries']
+            thumbnail_paths=restore['thumbnail_paths']
+            images=iter(image for _,image in result)
+            thumbnails=[next(images) if path is not None else None for path in thumbnail_paths]
+        else:
+            entries=[entry for entry,_ in result]
+            thumbnails=[image for _,image in result]
+            thumbnail_paths=tuple(Path(entry['path']) for entry in entries)
+            if restore:
+                for entry,saved in zip(entries,restore.get('entries',[])):
+                    if saved.get('media'):entry['media']=saved['media']
+        self._mamma_thumbnail_paths=thumbnail_paths
+        self._mamma_missing_sources=tuple(entry['id'] for entry in entries
+                                          if not Path(entry['path']).is_file())
         if not restore:
+            self.rife_interpolation.setChecked(False)
             if self.workspace_root is not None:self.remember_workspace_model()
             self.workspace_root=None;self._workspace_video_reference=False;self._workspace_camera=None
             self.clear_preview();self.reset_people();self.project=None
@@ -194,24 +235,32 @@ class MammaWorkspace:
             self.restore_correction_options({});self.active_result=self.selected_result()
             self.mamma_calibration=None;self.mamma_camera_mode.blockSignals(True)
             self.mamma_camera_mode.setCurrentIndex(0);self.mamma_camera_mode.blockSignals(False)
-        self.mamma_inputs=entries;self.info=info;self.source_offset=0.;self.source_end=info['duration']
-        if restore and restore.get('result_project'):
-            import json
-            state=json.loads((Path(restore['result_project'])/'project.json').read_text(encoding='utf-8'))
+            self.mamma_vggt_opt.setChecked(DEFAULT_ENABLED)
+        self.mamma_inputs=entries
+        if not restore:
+            self.apply_default_settings()
+        if restore and 'result_state' in restore:
+            state=restore['result_state']
             info=dict(fps=state['fps'],frames=state['frames'],duration=state['frames']/state['fps'])
-            self.info=info;self.source_offset=state['start'];self.source_end=state['end']
+            self.source_offset,self.source_end=state['start'],state['end']
+        else:
+            info=common_media(entries)
+            self.source_offset,self.source_end=0.,info['duration']
+        self.info=info
         self.slider.set_media(info['fps']);self.slider.setRange(0,info['frames']-1);self.slider.reset_trim()
         self.slider.video_track_label=f'{len(entries)} cameras · common trim';self.slider._cache_key=None
         while self.mamma_thumbnail_grid.count():
             widget=self.mamma_thumbnail_grid.takeAt(0).widget()
             if widget:widget.deleteLater()
         self.mamma_thumbnail_buttons=[]
-        for i,(entry,image) in enumerate(result):
+        for i,(entry,path,image) in enumerate(zip(entries,thumbnail_paths,thumbnails)):
             button=CameraThumbnail();button.setCheckable(True);button.setAutoExclusive(True)
-            button.setToolButtonStyle(Qt.ToolButtonTextUnderIcon);button.setIcon(QIcon(QPixmap.fromImage(image)))
+            button.setToolButtonStyle(Qt.ToolButtonTextUnderIcon)
+            if image is not None:button.setIcon(QIcon(QPixmap.fromImage(image)))
             button.setIconSize(QSize(100,48));button.setText(str(i+1));button.setMinimumWidth(0)
             button.setFixedHeight(88);button.setSizePolicy(QSizePolicy.Expanding,QSizePolicy.Fixed)
-            button.setToolTip(entry['id']+'\n'+entry['path']);button.setAccessibleName('Preview camera '+entry['id'])
+            detail=str(path) if path is not None else 'Camera video unavailable'
+            button.setToolTip(entry['id']+'\n'+detail);button.setAccessibleName('Preview camera '+entry['id'])
             button.setStyleSheet('QToolButton{background:#303030;border:1px solid #555;padding:3px;color:#ddd}QToolButton:checked{border:2px solid #8ac1ff;background:#385571}')
             button.clicked.connect(lambda checked=False,i=i:self.select_mamma_camera(i))
             self.mamma_thumbnail_grid.addWidget(button,i//4,i%4);self.mamma_thumbnail_buttons.append(button)
@@ -220,10 +269,17 @@ class MammaWorkspace:
         if restore:
             self.restore_mamma_options(restore.get('options',{}))
             self.restore_workspace_view(restore.get('view',{}))
+        active=min(int((restore or {}).get('active_camera',0)),len(entries)-1)
+        if thumbnail_paths[active] is None:
+            active=next(index for index,path in enumerate(thumbnail_paths) if path is not None)
         self.mamma_active_camera=-1
-        self.select_mamma_camera(min(int((restore or {}).get('active_camera',0)),len(entries)-1))
+        self.select_mamma_camera(active)
         self.clip_changed(self.slider.clip_in,self.slider.clip_out)
-        self.status.setText(f'{len(entries)} camera videos loaded. Common trim applies to every camera; video starts must already be synchronized. Use synchronized views of the same performance, then Reconstruct 3D.')
+        if self._mamma_missing_sources:
+            count=sum(path is not None for path in thumbnail_paths)
+            self.status.setText(f'{count} camera previews available for the saved take. Restore the original videos to reconstruct.')
+        else:
+            self.status.setText(f'{len(entries)} camera videos loaded. Common trim applies to every camera; video starts must already be synchronized. Use synchronized views of the same performance, then Reconstruct 3D.')
         self.mamma_settings_changed()
 
     def mamma_input_failed(self,kind,token,error):
@@ -235,20 +291,21 @@ class MammaWorkspace:
     @batch_readiness
     def select_mamma_camera(self,index,*,refresh=False):
         if not 0<=index<len(self.mamma_inputs) or (index==self.mamma_active_camera and not refresh):return
-        self._mamma_resume=self.timer.isActive();self.stop_playback();self.mamma_active_camera=index
-        self.mamma_thumbnail_buttons[index].setChecked(True)
-        self._mamma_switching=True;self.video_readable=False
         entry=self.mamma_inputs[index]
         path=Path(entry['path']);first=0
         if self.project is not None:
-            import json
-            state=json.loads((self.project/'project.json').read_text(encoding='utf-8'))
+            from .project_storage import manifest
+            state=manifest(self.project)
             if state.get('pipeline',{}).get('model')=='mamma':
-                saved=next((v for v in state.get('mamma_preview_videos',[]) if v['id']==entry['id']),None)
-                if saved:
-                    path=(self.project/saved['path']).resolve();first=saved['first']
-                    if self.workspace_root is None or not path.is_relative_to(self.workspace_root.resolve()):
-                        raise ValueError('Invalid saved MAMMA preview camera path.')
+                path,first=saved_camera_preview(self.workspace_root,self.project,state,entry)
+        if path is None or not path.is_file():
+            self.status.setText('Camera video unavailable: '+entry['id'])
+            if self.mamma_active_camera >= 0:
+                self.mamma_thumbnail_buttons[self.mamma_active_camera].setChecked(True)
+            return
+        self._mamma_resume=self.timer.isActive();self.stop_playback();self.mamma_active_camera=index
+        self.mamma_thumbnail_buttons[index].setChecked(True)
+        self._mamma_switching=True;self.video_readable=False
         opened=self.video_view.open(path,timeline_fps=self.info['fps'],timeline_start=first,reuse=True)
         self.filename.setText(f"{len(self.mamma_inputs)} camera videos · {entry['id']} · common range {self.info['duration']:.2f} s")
         if not opened:self.mamma_video_ready(dict(fps=self.video_view.native_fps))
@@ -274,22 +331,36 @@ class MammaWorkspace:
         saved=json.loads((root/'project.json').read_text(encoding='utf-8'))
         entries=resolved_entries(root,saved.get('mamma_inputs',[]))
         if not entries:return
-        active=min(saved.get('mamma_active_camera',0),len(entries)-1)
         options=state.get('mamma_options',{})
+        options={**options,'vggt_opt':vggt_opt_enabled(options)}
         import copy
         self._mamma_committed_options=copy.deepcopy(options)
-        if [(e['id'],str(Path(e['path']).resolve())) for e in self.mamma_inputs]==[(e['id'],e['path']) for e in entries] and self.mamma_thumbnail_buttons:
+        thumbnail_paths=tuple(saved_camera_preview(root,project,state,entry)[0] for entry in entries)
+        if not any(thumbnail_paths):
+            from .video import select_preview
+            self.clear_mamma_inputs()
+            self.restore_mamma_options(options)
+            self.video_view.open(select_preview(project),(state['width'],state['height']))
+            self.status.setText('Camera videos are unavailable. Restore the original files to switch views.')
+            return
+        if (self.mamma_inputs==entries and self._mamma_thumbnail_paths==thumbnail_paths
+                and self.mamma_thumbnail_buttons):
+            self._mamma_missing_sources=tuple(entry['id'] for entry in entries
+                                              if not Path(entry['path']).is_file())
             self.restore_mamma_options(options)
             # The selected camera is independent of the selected person.
-            self.select_mamma_camera(min(self.mamma_active_camera,len(entries)-1),refresh=True)
+            self.select_mamma_camera(self.mamma_active_camera,refresh=True)
         else:
             # Loading an actor resets the viewport before thumbnails arrive.
             # That temporary default is not the user's saved scene camera.
             view=saved.get('models',{}).get('mamma',{}).get('view') or {}
             if not view:
                 view=dict(source_time=state['start'],trim_time=[state['start'],state['end']])
-            self.load_mamma_videos([e['path'] for e in entries],restore=dict(options=options,
-                active_camera=active,view=view,entries=entries,result_project=str(project)))
+            same_cameras=[entry['id'] for entry in self.mamma_inputs]==[entry['id'] for entry in entries]
+            active=self.mamma_active_camera if same_cameras else saved.get('mamma_active_camera',0)
+            self.load_mamma_videos([path for path in thumbnail_paths if path is not None],
+                restore=dict(options=options,active_camera=active,view=view,entries=entries,
+                             result_state=state,thumbnail_paths=thumbnail_paths))
 
     def mamma_mode_changed(self,previous,model):
         if previous=='mamma' and model!='mamma' and self.mamma_inputs and self.project is None:
@@ -312,11 +383,13 @@ class MammaWorkspace:
             self.status.setText('Checking camera calibration...')
 
     def mamma_options(self):
-        return dict(camera_mode=self.mamma_camera_mode.currentData(),calibration=self.mamma_calibration,people=self.mamma_people.value(),height_m=self.mamma_height.value())
+        return dict(camera_mode=self.mamma_camera_mode.currentData(),calibration=self.mamma_calibration,
+                    people=self.mamma_people.value(),height_m=self.mamma_height.value(),vggt_opt=self.mamma_vggt_opt.isChecked())
 
     def restore_mamma_options(self,options):
         if not isinstance(options,dict) or options.get('camera_mode','vggt') not in {'vggt','manual'}:
             raise ValueError('Invalid saved MAMMA camera settings.')
+        opted=vggt_opt_enabled(options)
         people=options.get('people',0);height=options.get('height_m',1.7)
         if isinstance(people,bool) or not isinstance(people,int) or not 0<=people<=8:
             raise ValueError('Invalid saved MAMMA person count.')
@@ -333,6 +406,9 @@ class MammaWorkspace:
         self.mamma_camera_mode.blockSignals(True)
         self.mamma_camera_mode.setCurrentIndex(max(0,self.mamma_camera_mode.findData(options.get('camera_mode','vggt'))))
         self.mamma_camera_mode.blockSignals(False)
+        self.mamma_vggt_opt.blockSignals(True)
+        self.mamma_vggt_opt.setChecked(opted)
+        self.mamma_vggt_opt.blockSignals(False)
         self.mamma_settings_changed()
 
     def mamma_settings_changed(self,*_):
@@ -349,21 +425,22 @@ class MammaWorkspace:
         self.mamma_camera_note.setVisible(manual)
         self.mamma_camera_import.setEnabled(not self.busy)
         self.mamma_camera_mode.setEnabled(not self.busy)
+        self.mamma_vggt_opt.setEnabled(not self.busy and not manual)
         self.mamma_height.setEnabled(not self.busy and not manual)
         self.mamma_people.setEnabled(not self.busy)
         if hasattr(self,'readiness'):self.update_readiness()
 
     def run_mamma(self):
-        import hashlib,json,uuid
-        from .paths import HOME,PROJECTS
-        from .storage import atomic_json
-        from .mamma_pipeline import STAGES
+        from .offline_jobs import camera_root, write_jobs
         from .mamma_runtime import configuration
         from .models import missing
         if self.busy or self.mamma_pending or self.contact_saving:return
         try:
             if len(self.mamma_inputs)<2:
                 raise ValueError('Use at least two synchronized fixed-camera videos for MAMMA reconstruction.')
+            missing_sources=[entry['id'] for entry in self.mamma_inputs if not Path(entry['path']).is_file()]
+            if missing_sources:
+                raise ValueError('Restore the original camera videos to reconstruct: '+', '.join(missing_sources))
             configuration()
             options=self.mamma_options()
             if options['camera_mode']=='manual':match_calibration(options['calibration'],self.mamma_inputs)
@@ -375,17 +452,16 @@ class MammaWorkspace:
             absent=[m for m in missing('mamma_assets') if options['camera_mode']!='manual' or m.key not in {'flow_vggt','pear_geocalib'}]
             if absent:
                 self.status.setText('Prepare the missing MAMMA models first.');self.open_model_manager();return
+            interpolation = self.selected_interpolation()
+            if not self.ready_for_interpolation(interpolation):
+                return
             first,end=self.processing_range()
-            root=self.workspace_root
-            if root is None:
-                token=hashlib.sha256('|'.join(e['path'] for e in self.mamma_inputs).encode()).hexdigest()[:14]
-                root=PROJECTS/(Path(self.mamma_inputs[0]['path']).stem[:80]+'_'+token+'_project')
-            folder=HOME/'cache/mamma-jobs';folder.mkdir(parents=True,exist_ok=True)
-            request=folder/(uuid.uuid4().hex+'.json')
-            atomic_json(request,dict(version=1,root=str(root),inputs=self.mamma_inputs,start=first,end=end,
-                options=options,active_camera=self.mamma_active_camera,
-                correction_enabled=self.motion_correction.isChecked(),correction=self.selected_correction_options()))
-            self.start_jobs([(stage,['--request',str(request)]) for stage in STAGES])
+            root = self.workspace_root or camera_root(self.mamma_inputs)
+            _, jobs = write_jobs('mamma', dict(root=str(root), inputs=self.mamma_inputs,
+                                 start=first, end=end, options=options, active_camera=self.mamma_active_camera,
+                                 interpolation=interpolation, correction_enabled=self.motion_correction.isChecked(),
+                                 correction=self.selected_correction_options()))
+            self.start_jobs(jobs)
         except (OSError,ValueError,RuntimeError,KeyError) as error:
             self.status.setText('Cannot start MAMMA: '+str(error))
 
@@ -400,11 +476,15 @@ class MammaWorkspace:
             'Right-click to rename; click the color square to change its preview color. Source motion is preserved.' if mamma else PEOPLE_HELP)
         self.mamma_thumbnails.setVisible(mamma and len(self.mamma_inputs)>1)
         if mamma:
-            self.run_button.setEnabled(not self.busy and self.video_readable and len(self.mamma_inputs)>=2)
+            self.run_button.setEnabled(not self.busy and self.video_readable and len(self.mamma_inputs)>=2
+                                       and not self._mamma_missing_sources)
             self.find_person_button.setEnabled(False)
             self.models_button.setEnabled(not self.busy)
             self.run_button.setToolTip('Reconstruct the same performance from two or more synchronized fixed-camera videos. No fixed camera-count maximum; available RAM and VRAM determine practical capacity. Uses SAM 2.1 masks, MAMMA FP32 landmarks, VGGT or supplied cameras and the full MAMMA body fit. No automatic video synchronization is performed.')
             try:
+                if self._mamma_missing_sources:
+                    names=', '.join(self._mamma_missing_sources)
+                    raise ValueError('Restore original camera videos to reconstruct: '+names)
                 from .mamma_runtime import configuration
                 configuration()
                 message=''
@@ -418,12 +498,14 @@ class MammaWorkspace:
                 self.run_button.setEnabled(False)
             self.mamma_camera_import.setEnabled(not self.busy)
             self.mamma_camera_mode.setEnabled(not self.busy)
+            self.mamma_vggt_opt.setEnabled(not self.busy and self.mamma_camera_mode.currentData()!='manual')
         else:
             self.run_button.setToolTip('Create 3D motion for checked people in the trimmed video range using the selected model.')
         if self.mamma_pending:
             self.save_project_action.setEnabled(False);self.slider.trim_enabled=False;self.play_button.setEnabled(False)
             self.run_button.setEnabled(False);self.find_person_button.setEnabled(False)
-        for button in self.mamma_thumbnail_buttons:button.setEnabled(not self.busy and not self.mamma_pending)
+        for button,path in zip(self.mamma_thumbnail_buttons,self._mamma_thumbnail_paths):
+            button.setEnabled(not self.busy and not self.mamma_pending and path is not None)
 
     def restore_mamma_project_inputs(self,state,root,view):
         entries=resolved_entries(root,state.get('mamma_inputs',[]))

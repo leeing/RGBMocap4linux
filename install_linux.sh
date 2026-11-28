@@ -28,7 +28,7 @@ Provisions:
   - runtime_htd/      (HTD-Refine overlay)
   - runtime_exmr/     (CPython 3.12.10, PyTorch 2.8.0+cu128 — ExMR profile)
   - runtime_character/(Blender 4.5.16 LTS Linux x64)
-  - _motion_correction C++17 native solver, 25 auxiliary body assets, PEAR & Camera Alignment overlays
+  - _motion_correction C++17 native solver, 25 auxiliary body assets, Camera Alignment overlay
 
 Options:
   --blender-tarball PATH   Use a local blender-4.5.16-linux-x64.tar.xz archive

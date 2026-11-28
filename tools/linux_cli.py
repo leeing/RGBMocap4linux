@@ -49,7 +49,6 @@ MODEL_GROUP_ALIASES = {
     "flow": "flowhmr",
     "flowhmr": "flowhmr",
     "gvhmr": "gvhmr",
-    "pear": "pear",
     "sam31": "sam31",
     "gemx": "gemx",
     "phmr": "prompthmr",
@@ -122,8 +121,6 @@ def _access_kind(model) -> tuple[str, bool]:
         return ("gated (MPI-IS license)", False)
     if "huggingface.co" in url:
         return ("gated (HuggingFace)", False)
-    if model.key == "pear_geometry":
-        return ("gated (SMPL-X/FLAME bundle)", False)
     return ("manual import", False)
 
 
@@ -151,10 +148,6 @@ def _group_spec(group: str) -> tuple[set[str], set[str]]:
         for st in ("pva", "refine", "footmr", "handflow", "people", "sam31_people"):
             opt.update(STAGE_REQUIREMENTS.get(st, ()))
         return req, opt - req
-    if group == "pear":
-        req = set(STAGE_REQUIREMENTS.get("pear_assets", ()))
-        opt = set(STAGE_REQUIREMENTS.get("pear_align", ())) - req
-        return req, opt
     if group == "sam31":
         return set(STAGE_REQUIREMENTS.get("sam31_people", ())), set()
     if group == "gemx":
@@ -522,15 +515,17 @@ def cmd_doctor(args: argparse.Namespace) -> int:
         core_failures.append("SETUP_RECEIPT.json missing (run ./install_linux.sh)")
 
     optional_receipts = {
-        "pear": ROOT / ".setup/pear-runtime.json",
-        "pear_alignment": ROOT / ".setup/pear-alignment.json",
+        "camera_alignment": ROOT / ".setup/camera-alignment.json",
         "sam31": ROOT / "runtime_sam31/runtime.json",
         "gemx": ROOT / ".setup/gemx-runtime.json",
         "prompthmr": ROOT / ".setup/prompthmr-runtime.json",
         "prompthmr_camera": ROOT / ".setup/prompthmr-camera-runtime.json",
         "mamma": ROOT / ".setup/mamma-runtime.json",
     }
-    setup_report["optional_runtimes"] = {name: p.is_file() for name, p in optional_receipts.items()}
+    setup_report["optional_runtimes"] = {
+        name: (p.is_file() or (name == "camera_alignment" and (ROOT / ".setup/pear-alignment.json").is_file()))
+        for name, p in optional_receipts.items()
+    }
     report["setup"] = setup_report
 
     # 9. Model weights readiness summary
@@ -540,7 +535,7 @@ def cmd_doctor(args: argparse.Namespace) -> int:
 
         ready_keys = {m.key for m in MODELS_LIST if ready(m)}
         by_group = {}
-        for grp in ("exmr", "flowhmr", "gvhmr", "pear", "sam31", "gemx", "prompthmr", "mamma"):
+        for grp in ("exmr", "flowhmr", "gvhmr", "sam31", "gemx", "prompthmr", "mamma"):
             req_keys, opt_keys = _group_spec(grp)
             req_ready = sorted(req_keys & ready_keys)
             req_missing = sorted(req_keys - ready_keys)
@@ -659,7 +654,7 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     ms = report["models"]
     if "groups" in ms:
         print(f"[INFO] Total registered weights ready: {ms['total_ready']}/{ms['total_registered']} ({ms['models_dir']})")
-        for grp in ("exmr", "flowhmr", "gvhmr", "pear", "sam31", "gemx", "prompthmr", "mamma"):
+        for grp in ("exmr", "flowhmr", "gvhmr", "sam31", "gemx", "prompthmr", "mamma"):
             gs = ms["groups"][grp]
             status_lbl = "[OK]  " if gs["ready"] else "[WARN]"
             detail = f"{gs['required_ready']}/{gs['required_total']} required ready"
@@ -769,7 +764,7 @@ def cmd_models_download(args: argparse.Namespace) -> int:
 
     if not args.keys and not args.for_group:
         print(
-            "Error: specify one or more model keys or `--for {exmr,gvhmr,flow,pear,sam31,gemx,prompthmr,mamma,all}`.",
+            "Error: specify one or more model keys or `--for {exmr,gvhmr,flow,sam31,gemx,prompthmr,mamma,all}`.",
             file=sys.stderr,
         )
         return 2
@@ -915,7 +910,7 @@ def cmd_models_import(args: argparse.Namespace) -> int:
         print(f"Error: '{key}' failed post-import readiness verification at {dest}", file=sys.stderr)
         return 1
 
-    receipt_info = dest if key == "pear_geometry" else model.receipt
+    receipt_info = model.receipt
     print(f"[OK] '{key}' is READY -> {dest}")
     if receipt_info.is_file():
         print(f"     Receipt verified -> {receipt_info}")
@@ -1546,7 +1541,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_mlist = models_sub.add_parser("list", help="List registered model weights and their readiness.")
     p_mlist.add_argument(
         "--group",
-        help="Filter by pipeline group (exmr, flow, gvhmr, pear, sam31, gemx, prompthmr, mamma, all).",
+        help="Filter by pipeline group (exmr, flow, gvhmr, sam31, gemx, prompthmr, mamma, all).",
     )
     p_mlist.add_argument("--json", action="store_true", help="Emit JSON model inventory.")
     p_mlist.set_defaults(func=cmd_models_list)
@@ -1558,7 +1553,7 @@ def build_parser() -> argparse.ArgumentParser:
         dest="for_group",
         action="append",
         metavar="GROUP",
-        help="Download all public weights for group (exmr, gvhmr, flow, pear, sam31, gemx, prompthmr, mamma, all).",
+        help="Download all public weights for group (exmr, gvhmr, flow, sam31, gemx, prompthmr, mamma, all).",
     )
     p_mdown.add_argument(
         "--core-only",

@@ -25,6 +25,7 @@ __pycache__/
 !/blender_addon/rgbmocap_bone_stream.zip
 *.7z
 *.tar*
+!/developer-build/unreal-live-link/Source/RGBMoCapLiveLinkEditor.Target.cs
 *.log
 *.partial
 *.part
@@ -39,7 +40,6 @@ __pycache__/
 /character_scenes/
 /artifacts/
 /experiments/
-/tests/
 /config/local.json
 *.pt
 *.pth
@@ -54,6 +54,8 @@ __pycache__/
 !/docs/samples/character-retargeting.mp4
 !/docs/samples/multi-cam-mocap.mp4
 !/docs/samples/streaming-to-blender.mp4
+!/docs/samples/walking-pad-locomotion.mp4
+!/docs/samples/treadmill-sprint-locomotion.mp4
 *.avi
 *.mov
 *.mkv

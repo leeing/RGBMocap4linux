@@ -7,6 +7,17 @@ retained license files and provider agreements contain the full terms.
 
 ## AI tools and models
 
+ViDiHand2 setup fetches the [pinned upstream source](https://github.com/NTUYWANG103/ViDiHand/tree/23cf80c292f2fb2db20caa1dee96516a63ee30a7).
+Model Manager obtains the [pinned checkpoints](https://huggingface.co/WANG-XIXI/ViDiHand/tree/5117c7a34939cd6a2af0da12859237a38ede4276/vidihand_v2)
+separately. Confirm source and checkpoint permissions with the provider for your
+intended use. MANO and the optional VGGT-Omega camera checkpoint retain their
+own terms. [ViDiHand2 setup](docs/FIRST_PERSON_ARMS.md) · [Research citation](docs/CITATIONS.md#vidihand2)
+
+Optional RIFE frame interpolation uses an inference-only adaptation of the
+[ComfyUI-Frame-Interpolation RIFE network](https://github.com/Fannovel16/ComfyUI-Frame-Interpolation/tree/26545cc2dd95bc3d27f056016300673bdeee78f5/vfi_models/rife).
+The [upstream MIT license](third_party/RIFE/LICENSE) is retained. Model Manager
+downloads the pinned RIFE 4.9 weights separately and verifies their SHA-256.
+
 PromptHMR's optional moving-camera support downloads [DroidCalib](https://github.com/boschresearch/DroidCalib)
 (AGPL-3.0), [LieTorch](https://github.com/princeton-vl/lietorch) (BSD-3-Clause),
 Eigen and torch-scatter with their provider licenses into the local support
@@ -21,8 +32,15 @@ Character import, baking and portable scene export use a separate, unmodified Bl
 FBX sampler in `mocap/retarget/selective_fbx.py` retains Blender's GPL terms.
 The VRM add-on, mmd_tools and OpenCC retain their own notices under
 `third_party/character_import` (VRM_LICENSE.txt, VRM_MIT.txt, VRM_NOTICE.txt,
-MMD_LICENSE.txt, OPENCC_LICENSE.txt). Imported character files and textures remain the user's assets;
-they are not bundled with the application.
+MMD_LICENSE.txt, OPENCC_LICENSE.txt). User-imported character files and textures stay in the user's workspace.
+
+The UE5 Mannequin FBX profile includes Manny and Quinn mesh and reference rig
+data derived from Epic Games' installed Unreal Engine 5.7.4 Third Person
+template. The [Epic asset notice](third_party/ue5_mannequin/NOTICE.md) records
+their source, conversion and applicable Unreal Engine EULA. RGB MoCap uses
+Unreal® Engine template assets. Unreal® is a trademark or registered trademark
+of Epic Games, Inc. in the United States of America and elsewhere.
+Unreal® Engine, Copyright 1998 – 2026, Epic Games, Inc. All rights reserved.
 
 | Component | License / essential conditions |
 | --- | --- |
@@ -66,7 +84,7 @@ Other runtime packages retain their included licenses. Supporting notices includ
   GVHMR notices. Follow the upstream publication/citation instructions, including
   Wehrbein and Rosenhahn (ExMR, arXiv:2610.26213; FootMR, 3DV 2026),
   and the original GVHMR work. [Papers and BibTeX](docs/CITATIONS.md) cover
-  the supported motion models, PEAR live preview and optional refinement models.
+  the supported motion models and optional refinement models.
 - Kimodo MotionCorrection: copyright 2026, NVIDIA Corporation & Affiliates.
   Local changes add explicit contact targets, bounded solving and anatomical guards.
 - OSNet: Kaiyang Zhou; original MIT notices and model-zoo provenance are retained.
@@ -85,24 +103,24 @@ Keep original notices and any required corresponding source/build materials when
 distributing. The private development folder may contain registered models,
 derived caches and user projects; it is not a cleared public release package.
 
-## Optional PEAR live support
+## MAMMA camera alignment support
 
-[PEAR](https://github.com/Pixel-Talk/PEAR) source uses Apache-2.0. Setup fetches a
-pinned upstream revision and preserves its license with the locally adapted
-source. The connector omits unused training/render imports, uses native Torch
-constructor helpers and reuses the shared runtime. PyTorch3D pure-Python utilities
-retain their upstream BSD license/notices; RoMa retains its package license.
-YOLOv8s/Ultralytics retain their existing AGPL/provider terms. PEAR weights,
-SMPL-X 2020 and FLAME geometry retain separate provider conditions; registered
-body data is neither committed nor redistributed by RGB MoCap. See the
-[PEAR guide](docs/models/PEAR.md) and [PEAR paper citation](docs/CITATIONS.md#pear).
-
-
-PEAR's automatic Camera Align and MAMMA's automatic pre-fitting gravity use [GeoCalib](https://github.com/cvg/GeoCalib)
+MAMMA automatic pre-fitting gravity uses [GeoCalib](https://github.com/cvg/GeoCalib)
 (Apache-2.0), with original license retained beside the downloaded source;
 Kornia/Kornia-rs keep their wheel licenses. Setup pins sources/wheels in
-`installer/pear-alignment.json` and installs a separate support overlay over the
+`installer/camera-alignment.json` and installs a separate support overlay over the
 existing Flow runtime. VGGT retains its existing upstream/model terms; its weight
 file is reused, not bundled again. GeoCalib's public checkpoint is obtained
 separately through Model Manager under CC BY 4.0; the upstream
 LICENSE-WEIGHTS is retained with support files. No TensorRT engine/runtime is distributed.
+
+
+## Optional Unreal Live Link sender
+
+The optional provider/commandlet source is in
+`developer-build/unreal-live-link`. Its authored module can be installed from a
+matching prebuilt sender ZIP or compiled against the user's Unreal Engine.
+The prebuilt Live Link bundles contain RGB MoCap's authored modules and support
+files. They use the user's separate Unreal Engine installation and project
+assets under their respective terms. The receiver uses Unreal's built-in
+Live Link Message Bus Source. See the [Unreal Live Link guide](docs/UNREAL_LIVE_LINK.md).

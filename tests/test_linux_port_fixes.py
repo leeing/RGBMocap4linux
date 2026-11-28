@@ -10,7 +10,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from mocap import cache_compat, flow_backend, gemx_runtime, models, paths, process_group, processing_guard, resource_cache
+from mocap import cache_compat, flow_backend, gemx_runtime, model_manager, models, paths, process_group, processing_guard, resource_cache
 from mocap.paths import ROOT
 from mocap.storage import hard_link, sha256
 
@@ -220,6 +220,13 @@ class LinuxPortFixesTest(unittest.TestCase):
                 self.assertTrue((custom_models / ".receipts/exmr_test_inplace.receipt.json").is_file())
                 self.assertTrue(models.ready(test_model))
                 self.assertEqual(local_files.get("exmr_test_inplace"), ext_file.resolve())
+
+                with mock.patch.object(model_manager, "MODEL_FILES", local_files), \
+                     mock.patch.object(model_manager, "BY_KEY", {"exmr_test_inplace": test_model}), \
+                     mock.patch.object(model_manager, "MODELS_LIST", [test_model]):
+                    with self.assertRaisesRegex(ValueError, "never deletes in-place files"):
+                        model_manager.removal_plan(["exmr_test_inplace"])
+                    self.assertTrue(ext_file.is_file())
 
                 dest_copied = models.import_model_file("exmr_test_inplace", ext_file, in_place=False)
                 self.assertEqual(dest_copied, custom_models / "test_dir/weight.bin")

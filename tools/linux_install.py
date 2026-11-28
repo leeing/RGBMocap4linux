@@ -459,7 +459,7 @@ def verify_and_write_receipts(*, verify_all: bool = False) -> None:
         for folder_name in ('models', 'projects'):
             (ROOT / folder_name).mkdir(exist_ok=True)
 
-        # Write SETUP_RECEIPT.json BEFORE optional_support (PEAR & Camera alignment read SETUP_RECEIPT.json)
+        # Write SETUP_RECEIPT.json BEFORE optional_support (Camera alignment reads SETUP_RECEIPT.json)
         atomic_json(ROOT / 'SETUP_RECEIPT.json', {
             'schema': 1,
             'id': lock['id'],
@@ -498,8 +498,8 @@ def verify_and_write_receipts(*, verify_all: bool = False) -> None:
         except Exception as exc:
             print(f'[Linux Setup] Note: runtime verification cache skipped: {exc}', flush=True)
 
-        # Prepare PEAR & Camera alignment overlays using runtime/bin/python so mocap imports have numpy/torch
-        print('[Linux Setup] Preparing PEAR and Camera Alignment support overlays...', flush=True)
+        # Prepare Camera alignment overlay using runtime/bin/python so mocap imports have numpy/torch
+        print('[Linux Setup] Preparing Camera Alignment support overlay...', flush=True)
         opt_code = (
             'import sys; sys.path.insert(0, sys.argv[1]); '
             'from mocap.runtime_registry import activate; activate(sys.argv[1], "shared"); '

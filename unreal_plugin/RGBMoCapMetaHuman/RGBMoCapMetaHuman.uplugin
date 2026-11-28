@@ -1,0 +1,29 @@
+{
+  "FileVersion": 3,
+  "Version": 13,
+  "VersionName": "0.6.1",
+  "FriendlyName": "RGB MoCap Connect",
+  "Description": "Live Link body retargeting for MetaHumans and UE5 Manny or Quinn, with optional MetaHuman facial expressions.",
+  "Category": "Animation",
+  "CreatedBy": "Toyxyz",
+  "CanContainContent": false,
+  "Modules": [
+    {
+      "Name": "RGBMoCapMetaHuman",
+      "Type": "Runtime",
+      "LoadingPhase": "Default"
+    },
+    {
+      "Name": "RGBMoCapMetaHumanEditor",
+      "Type": "Editor",
+      "LoadingPhase": "PostEngineInit"
+    }
+  ],
+  "Plugins": [
+    {
+      "Name": "LiveLink",
+      "Enabled": true
+    }
+  ],
+  "IsExperimental": true
+}
