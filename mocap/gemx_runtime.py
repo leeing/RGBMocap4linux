@@ -83,21 +83,26 @@ def configuration(root=ROOT):
     return {**record, 'python': py, 'engine': folder / 'engine', 'folder': folder}
 
 
+def posix_library_path(existing: str = '', root=ROOT) -> str | None:
+    if os.name == 'nt':
+        return None
+    cfg = configuration(root)
+    cuda_dirs = _discover_posix_cuda_libs(cfg['folder'], Path(root).resolve() / 'runtime_exmr')
+    if not cuda_dirs:
+        return None
+    existing_parts = [p for p in existing.split(os.pathsep) if p]
+    merged = cuda_dirs + [p for p in existing_parts if p not in cuda_dirs]
+    return os.pathsep.join(merged)
+
+
 def command(stage, args):
-    cfg = configuration()
-    env_vars = None
-    if os.name != 'nt':
-        cuda_dirs = _discover_posix_cuda_libs(cfg['folder'], ROOT / 'runtime_exmr')
-        if cuda_dirs:
-            existing = [p for p in os.environ.get('LD_LIBRARY_PATH', '').split(os.pathsep) if p]
-            merged = cuda_dirs + [p for p in existing if p not in cuda_dirs]
-            os.environ['LD_LIBRARY_PATH'] = os.pathsep.join(merged)
+    cfg = configuration(ROOT)
     return [str(cfg['python']), '-I', '-B', '-X', 'utf8', '-u',
             str(ROOT / 'gemx_worker_boot.py'), stage, *map(str, args)]
 
 
 def activate():
-    cfg = configuration()
+    cfg = configuration(ROOT)
     if os.name == 'nt':
         if Path(sys.executable).resolve() != cfg['python'].resolve():
             raise RuntimeError('GEM-X worker started with the wrong interpreter. ' + NOTICE)
@@ -117,9 +122,5 @@ def activate():
         site = runtime_site_packages(cfg['folder'], f'{sys.version_info[0]}.{sys.version_info[1]}')
         if site.is_dir() and str(site) not in sys.path:
             sys.path.insert(0, str(site))
-        cuda_dirs = _discover_posix_cuda_libs(cfg['folder'], exmr_dir)
-        if cuda_dirs:
-            existing = [p for p in os.environ.get('LD_LIBRARY_PATH', '').split(os.pathsep) if p]
-            os.environ['LD_LIBRARY_PATH'] = os.pathsep.join(cuda_dirs + [p for p in existing if p not in cuda_dirs])
     sys.path.insert(0, str(cfg['engine']))
     return cfg

@@ -401,7 +401,7 @@ def verify_and_write_receipts(*, verify_all: bool = False) -> None:
     sys.path.insert(0, str(ROOT / 'tools'))
     from installer import engine
     from runtime_support import cache_dependency_files, prepared_lock
-    from runtime_verification import save as save_verification
+    from runtime_verification import reuse as reuse_verification, save as save_verification
     from session_lock import app_lock
 
     cache_dependency_files(ROOT)
@@ -424,17 +424,26 @@ def verify_and_write_receipts(*, verify_all: bool = False) -> None:
         ids = engine.group_ids(lock)
 
         # Verify all 6 profiles via verify_runtime.py (RECORD SHA-256 hashes + runtime_registry.activate + imports)
+        checked, retained = reuse_verification(ROOT, lock, ids, force=verify_all)
         reports: dict[str, dict] = {}
         logs_dir = ROOT / '.setup/logs'
         logs_dir.mkdir(parents=True, exist_ok=True)
         for grp in lock['groups']:
             key = grp['key']
-            reports[key] = engine.verify_group(ROOT, grp, ROOT, None, logs_dir)
-            print(
-                f"[Linux Setup] Profile '{key}' verified "
-                f"(checked_files={reports[key]['checked_files']}, torch={reports[key]['torch']}, numpy={reports[key]['numpy']}).",
-                flush=True,
-            )
+            if key in checked:
+                reports[key] = checked[key]
+                print(
+                    f"[Linux Setup] Reusing recent verified profile '{key}' "
+                    f"(checked_files={reports[key]['checked_files']}, torch={reports[key]['torch']}, numpy={reports[key]['numpy']}).",
+                    flush=True,
+                )
+            else:
+                reports[key] = engine.verify_group(ROOT, grp, ROOT, None, logs_dir)
+                print(
+                    f"[Linux Setup] Profile '{key}' verified "
+                    f"(checked_files={reports[key]['checked_files']}, torch={reports[key]['torch']}, numpy={reports[key]['numpy']}).",
+                    flush=True,
+                )
         check_gui_xcb_libs()
 
         # Verify native correction + FlowSAM source contract
@@ -485,7 +494,7 @@ def verify_and_write_receipts(*, verify_all: bool = False) -> None:
         pending.unlink(missing_ok=True)
 
         try:
-            save_verification(ROOT, lock, ids, reports, {} if verify_all else {})
+            save_verification(ROOT, lock, ids, reports, retained)
         except Exception as exc:
             print(f'[Linux Setup] Note: runtime verification cache skipped: {exc}', flush=True)
 

@@ -7,7 +7,7 @@ import shutil
 import stat
 import time
 import uuid
-from .storage import atomic_json, path_error_message
+from .storage import atomic_json, hard_link, path_error_message
 from .project_storage import manifest, storage_root, source_video
 
 
@@ -175,7 +175,7 @@ def save_project(request, emit=lambda *a, **k: None, cancelled=lambda: False):
                         check_source(path, stamp)
                         destination.parent.mkdir(parents=True, exist_ok=True)
                         try:
-                            os.link(existing, destination)
+                            hard_link(existing, destination)
                         except OSError:
                             # FAT/exFAT and some network destinations cannot create hardlinks.
                             total += stamp.st_size

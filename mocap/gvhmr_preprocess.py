@@ -20,6 +20,7 @@ def configure_precision():
 def identity(project,batch):
     import torch
     from .models import BY_KEY
+    from .resource_cache import code_hash
     def stamp(path):
         stat=path.stat()
         return [stat.st_size,stat.st_mtime_ns]
@@ -28,10 +29,11 @@ def identity(project,batch):
           ROOT/'third_party/GVHMR/hmr4d/utils/preproc/vitfeat_extractor.py',
           ROOT/'third_party/GVHMR/hmr4d/network/hmr2/__init__.py',
           ROOT/'third_party/GVHMR/hmr4d/utils/preproc/vitpose_pytorch/src/vitpose_infer/model_builder.py']
+    aliased={Path(__file__),ROOT/'mocap/engines.py'}
     value=dict(version=1,precision='float32',flip=True,deterministic_conv=True,
         batch=batch,torch=str(torch.__version__),cuda=torch.version.cuda,
         cudnn=torch.backends.cudnn.version(),gpu=torch.cuda.get_device_name(),
-        threads=torch.get_num_threads(),code=[sha256(path) for path in code],
+        threads=torch.get_num_threads(),code=[(code_hash if path in aliased else sha256)(path) for path in code],
         tracking=sha256(project/'tracking.npz'),video=stamp(project/'input.mp4'),
         models={key:stamp(BY_KEY[key].path) for key in ('vitpose','hmr2')})
     return hashlib.sha256(json.dumps(value,sort_keys=True).encode()).hexdigest(),value

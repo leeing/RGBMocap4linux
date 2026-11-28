@@ -44,7 +44,8 @@ class Pear:
             progress('Constructing PEAR network…')
             self.model=Ehm_Pipeline(cfg)
             progress('Loading PEAR checkpoint on CPU…')
-            state=torch.load(MODELS/'pear/pear_model.pt',map_location='cpu',weights_only=True,mmap=True)
+            from ..models import BY_KEY
+            state=torch.load(BY_KEY['pear'].path,map_location='cpu',weights_only=True,mmap=True)
             for key in ['backbone','head']:
                 missing=getattr(self.model,key).load_state_dict(state[key],strict=True)
             del state

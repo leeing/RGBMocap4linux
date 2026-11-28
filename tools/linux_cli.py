@@ -697,6 +697,7 @@ def _normalize_group(raw: str) -> str:
 def cmd_models_list(args: argparse.Namespace) -> int:
     _activate_shared(allow_uninstalled=True)
     from mocap.models import MODELS_LIST, manual_download_page, ready
+    from mocap.paths import MODEL_FILES, MODELS
 
     grp = _normalize_group(args.group) if args.group else "all"
     req_keys, opt_keys = _group_spec(grp)
@@ -719,6 +720,7 @@ def cmd_models_list(args: argparse.Namespace) -> int:
                 "access": access_label,
                 "auto_download": is_auto,
                 "ready": is_ready,
+                "in_place": m.key in MODEL_FILES,
                 "minimum_bytes": m.minimum_bytes,
                 "path": str(m.path),
                 "download_page": manual_download_page(m.key),
@@ -731,10 +733,10 @@ def cmd_models_list(args: argparse.Namespace) -> int:
 
     title = f"Model Registry ({grp})" if grp != "all" else "Model Registry (all)"
     print(f"=== {title} ===")
-    print(f"{'KEY':<28} {'STATUS':<9} {'REQ':<21} {'SOURCE':<24} {'MIN SIZE':>10}  RELATIVE PATH")
-    print("-" * 120)
+    print(f"{'KEY':<28} {'STATUS':<16} {'REQ':<21} {'SOURCE':<24} {'MIN SIZE':>10}  LOCATION")
+    print("-" * 128)
     for r, m in zip(rows, (m for m in MODELS_LIST if m.key in wanted)):
-        status_str = "READY" if r["ready"] else "MISSING"
+        status_str = ("READY (in place)" if r["in_place"] else "READY") if r["ready"] else "MISSING"
         size_str = (
             f"{m.minimum_bytes / GIB:.2f} GiB"
             if m.minimum_bytes >= 0.5 * GIB
@@ -742,13 +744,14 @@ def cmd_models_list(args: argparse.Namespace) -> int:
             if m.minimum_bytes >= MIB
             else f"{m.minimum_bytes} B"
         )
+        location = str(m.path) if (r["in_place"] or MODELS != ROOT / "models") else f"models/{m.relative}"
         print(
-            f"{r['key']:<28} {status_str:<9} {r['requirement']:<21} "
-            f"{r['access']:<24} {size_str:>10}  models/{m.relative}"
+            f"{r['key']:<28} {status_str:<16} {r['requirement']:<21} "
+            f"{r['access']:<24} {size_str:>10}  {location}"
         )
     ready_cnt = sum(1 for r in rows if r["ready"])
     gated_missing = [r["key"] for r in rows if not r["ready"] and not r["auto_download"]]
-    print("-" * 120)
+    print("-" * 128)
     print(f"Summary: {ready_cnt}/{len(rows)} ready.")
     if gated_missing:
         print(
@@ -850,7 +853,7 @@ def cmd_models_download(args: argparse.Namespace) -> int:
 def cmd_models_import(args: argparse.Namespace) -> int:
     _activate_shared()
     from mocap.models import BY_KEY, import_model_file, ready
-    from mocap.storage import atomic_json, sha256
+    from mocap.storage import atomic_json, hard_link, sha256
 
     key = args.key.strip()
     if key not in BY_KEY:
@@ -869,20 +872,28 @@ def cmd_models_import(args: argparse.Namespace) -> int:
     import_src = src
     try:
         # import_model_file enforces exact filename match (SMPLX_NEUTRAL.npz / SMPL_NEUTRAL.pkl) for body models
-        if key in {"smplx", "smpl"} and src.name.lower() != model.path.name.lower():
+        expected_name = Path(model.relative).name
+        if key in {"smplx", "smpl"} and src.name.lower() != expected_name.lower():
+            if args.in_place:
+                print(
+                    f"Error: in-place import for '{key}' requires exact filename '{expected_name}' (got '{src.name}').",
+                    file=sys.stderr,
+                )
+                return 2
             temp_dir_ctx = tempfile.TemporaryDirectory(prefix="rgbmocap-import-")
-            staged = Path(temp_dir_ctx.name) / model.path.name
+            staged = Path(temp_dir_ctx.name) / expected_name
             try:
-                os.link(src, staged)
+                hard_link(src, staged)
             except OSError:
                 shutil.copy2(src, staged)
             import_src = staged
 
-        dest = import_model_file(key, import_src)
+        dest = import_model_file(key, import_src, in_place=args.in_place)
 
         # Ensure .receipt.json with stat + sha256 exists for smplx/smpl as well (without altering dest's mtime)
         if key in {"smplx", "smpl"} and dest.is_file():
-            receipt_path = dest.with_suffix(dest.suffix + ".receipt.json")
+            receipt_path = model.receipt
+            receipt_path.parent.mkdir(parents=True, exist_ok=True)
             st = dest.stat()
             atomic_json(
                 receipt_path,
@@ -904,11 +915,7 @@ def cmd_models_import(args: argparse.Namespace) -> int:
         print(f"Error: '{key}' failed post-import readiness verification at {dest}", file=sys.stderr)
         return 1
 
-    receipt_info = (
-        dest
-        if key == "pear_geometry"
-        else dest.with_suffix(dest.suffix + ".receipt.json")
-    )
+    receipt_info = dest if key == "pear_geometry" else model.receipt
     print(f"[OK] '{key}' is READY -> {dest}")
     if receipt_info.is_file():
         print(f"     Receipt verified -> {receipt_info}")
@@ -966,10 +973,17 @@ def _run_worker_stage(stage: str, stage_args: list[str], env: dict[str, str]) ->
     is_tty = sys.stdout.isatty()
     inline_active = False
 
+    stage_env = dict(env)
+    if os.name != "nt" and stage in ("gemx_reconstruct", "gemx_correct"):
+        from mocap.gemx_runtime import posix_library_path
+        ld_path = posix_library_path(stage_env.get("LD_LIBRARY_PATH", ""))
+        if ld_path:
+            stage_env["LD_LIBRARY_PATH"] = ld_path
+
     proc = subprocess.Popen(
         cmd,
         cwd=str(ROOT),
-        env=env,
+        env=stage_env,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,
@@ -1559,6 +1573,11 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_mimp.add_argument("key", help="Model registry key (e.g. smplx, smplh, mano_right, flow_sam, flow_vggt, smpl).")
     p_mimp.add_argument("path", help="Path to the local downloaded file.")
+    p_mimp.add_argument(
+        "--in-place",
+        action="store_true",
+        help="Keep the validated file at its current path and record it in config/local.json instead of copying.",
+    )
     p_mimp.set_defaults(func=cmd_models_import)
 
     # run

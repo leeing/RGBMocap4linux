@@ -224,22 +224,22 @@ sudo apt-get install -y tigervnc-standalone-server tigervnc-common tigervnc-tool
   openbox x11-xserver-utils x11-utils fonts-noto-cjk fonts-wqy-microhei autocutsel xterm \
   novnc websockify
 
-# 启动或管理远程桌面（默认 :1 -> RFB TCP 5901 + noVNC HTTP 6080，首次默认 VNC 密码 rgbmocap）
-./rgbmocap-vnc.sh start          # 启动（私网/Tailscale 环境默认监听 0.0.0.0；若存在公网 IP 自动仅绑定 127.0.0.1）
+# 启动或管理远程桌面（默认 :1 -> RFB TCP 5901 + noVNC HTTP 6080，默认仅绑定 127.0.0.1；首次自动生成随机 8 位 VNC 密码）
+./rgbmocap-vnc.sh start          # 默认绑定 127.0.0.1（推荐配合 SSH 端口转发）；局域网/Tailscale 直连请加 --listen-all
 ./rgbmocap-vnc.sh status         # 查看运行状态、OpenGL 4.3+ 渲染器与双通道连接地址
 ./rgbmocap-vnc.sh restart        # 重启 VNC 与 noVNC 会话
 ./rgbmocap-vnc.sh stop           # 停止 VNC 与 noVNC 会话
 VNC_PASSWORD='your8chr' ./rgbmocap-vnc.sh passwd   # 修改 8 位 VNC 专用密码（保存在 ~/.vnc/passwd, 权限 600）
 
 # 网络绑定显式覆盖：
-./rgbmocap-vnc.sh restart --localhost    # 仅允许 SSH 隧道本地转发 (127.0.0.1:5901 / 6080)
+./rgbmocap-vnc.sh restart --localhost    # 仅允许 SSH 隧道本地转发 (127.0.0.1:5901 / 6080，默认)
 ./rgbmocap-vnc.sh restart --listen-all   # 允许 Tailscale / 局域网直连 (0.0.0.0:5901 / 6080，受 VncAuth 密码保护)
 ```
 
-在 **MacBook** 上连接（支持两种方式同时可用）：
-1. **macOS 原生屏幕共享直连**：点击桌面（Finder）按 **`⌘ + K`**，输入 `vnc://<Tailscale或局域网IP>:5901`；弹出密码框时输入 **VNC 专用密码**（默认 **`rgbmocap`**，注意**不是** Linux 系统的 SSH 登录密码；若弹窗含用户名栏可留空或任意填写）；
-2. **Safari / Chrome 浏览器一键直连（noVNC）**：直接打开 `http://<Tailscale或局域网IP>:6080/vnc.html?autoconnect=true&resize=scale`，输入密码 **`rgbmocap`** 即可进入完整的 RGB MoCap 1080p 硬件加速桌面；
-3. **SSH 端口转发隧道**：终端运行 `ssh -L 5901:127.0.0.1:5901 -L 6080:127.0.0.1:6080 user@<server-ip>`，随后按 **`⌘ + K`** 输入 `vnc://127.0.0.1:5901`（或浏览器访问 `http://127.0.0.1:6080/vnc.html`）；
+在 **MacBook** 上连接（支持两种方式）：
+1. **SSH 端口转发隧道（默认推荐）**：终端运行 `ssh -L 5901:127.0.0.1:5901 -L 6080:127.0.0.1:6080 user@<server-ip>`，随后按 **`⌘ + K`** 输入 `vnc://127.0.0.1:5901`（或浏览器访问 `http://127.0.0.1:6080/vnc.html`），输入首次启动打印的随机密码或通过 `passwd` 设置的 VNC 专用密码（注意**不是** Linux 系统的 SSH 登录密码）；
+2. **macOS 原生屏幕共享直连（需 `--listen-all`）**：点击桌面（Finder）按 **`⌘ + K`**，输入 `vnc://<Tailscale或局域网IP>:5901`；弹出密码框时输入 VNC 专用密码（若弹窗含用户名栏可留空或任意填写）；
+3. **Safari / Chrome 浏览器一键直连（noVNC，需 `--listen-all`）**：直接打开 `http://<Tailscale或局域网IP>:6080/vnc.html?autoconnect=true&resize=scale`，输入 VNC 专用密码即可进入完整的 RGB MoCap 1080p 硬件加速桌面；
 4. 若在远程桌面内关闭了主程序窗口，桌面不会断开——在空白桌面处**右键单击**即可通过菜单重新打开 **Launch RGB MoCap**、终端或 `doctor` 体检。
 
 ---
@@ -324,7 +324,7 @@ VNC_PASSWORD='your8chr' ./rgbmocap-vnc.sh passwd   # 修改 8 位 VNC 专用密�
 | 参数 | 可选值 / 说明 |
 | --- | --- |
 | `--video <path>` | **必填**，输入视频文件路径（内部自动抽取 30 fps 分析工作片段，不修改原视频） |
-| `--model` | `exmr`（默认，速度快、含手指）、`flow` / `flowhmr`（SMPL-H，高精度含手指）、`gvhmr`（对空翻等非常规姿态稳健） |
+| `--model` | `exmr`（默认，速度快、含手指）、`flow` / `flowhmr`（SMPL-H，高精度含手指）、`gvhmr`（对空翻等非常规姿态稳健）、`prompthmr` / `phmr`（多人联合重建，需 `./setup_prompthmr.sh`） |
 | `--start` / `--end` | 视频裁剪起止秒数（默认 `0.0` 至视频末尾，片段需至少包含 4 帧） |
 | `--project <dir>` | 指定项目工作区目录（省略则保存在 `projects/<视频名>_<hash>_project/`；生成的项目可直接用 `./rgbmocap.sh --project <dir>` 在桌面 GUI 中打开复查） |
 | `--moving-camera` | 启用运动相机估计（ExMR 启用 SimpleVO 旋转估计；FlowHMR 启用 VGGT-Omega 场景相机采样） |

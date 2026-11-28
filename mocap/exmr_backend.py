@@ -7,7 +7,7 @@ from pathlib import Path
 import gc, hashlib, json, math, os, sys, time
 import numpy as np
 from .paths import ROOT, HOME, UPSTREAM
-from .storage import atomic_json, sha256
+from .storage import atomic_json, hard_link, sha256
 from .resource_cache import code_hash
 from .model_session import set_memory_budget
 from .compute_policy import gpu_memory_fraction
@@ -57,7 +57,7 @@ def activate():
         target=weights/name;target.parent.mkdir(parents=True,exist_ok=True)
         if target.exists() and target.samefile(source):continue
         if target.exists():target.unlink()
-        try:os.link(source,target)
+        try:hard_link(source,target)
         except OSError:
             try:target.symlink_to(source)
             except OSError as exc:raise RuntimeError('Keep ExMR models and the app on the same drive, or enable Windows symbolic links.') from exc

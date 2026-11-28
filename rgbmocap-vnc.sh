@@ -13,7 +13,7 @@ VNC_GEOMETRY="${VNC_GEOMETRY:-1920x1080}"
 VNC_DEPTH="${VNC_DEPTH:-24}"
 VNC_PIXELFORMAT="${VNC_PIXELFORMAT:-rgb888}"
 VNC_ACCEPT_RESIZE="${VNC_ACCEPT_RESIZE:-0}"
-VNC_LOCALHOST="${VNC_LOCALHOST:-auto}"
+VNC_LOCALHOST="${VNC_LOCALHOST:-1}"
 VNC_GL_DRIVER="${VNC_GL_DRIVER:-auto}"
 VNC_AUTORESTART="${VNC_AUTORESTART:-on-crash}"
 VNC_WEB="${VNC_WEB:-auto}"
@@ -42,8 +42,8 @@ Options:
   -h, --help           Show this help message
 
 Environment overrides:
-  VNC_PASSWORD         8-char classic VNC password (default on first setup: rgbmocap)
-  VNC_LOCALHOST        auto (default: 0.0.0.0 on private/Tailscale-only hosts, 127.0.0.1 if public IP exists) | 1 | 0
+  VNC_PASSWORD         8-char classic VNC password (generated randomly on first setup if unset)
+  VNC_LOCALHOST        1 (default: bind 127.0.0.1 for SSH tunnel) | 0 (0.0.0.0) | auto (0.0.0.0 only on private/Tailscale hosts)
   VNC_GEOMETRY         Default: 1920x1080
   VNC_DEPTH            Default: 24 (required by macOS Screen Sharing.app)
   VNC_PIXELFORMAT      Default: rgb888 (32bpp true-color matching Apple Screen Sharing)
@@ -211,9 +211,16 @@ ensure_password() {
         fi
     fi
     if [ ! -s "$VNC_PASSWD_FILE" ]; then
-        printf '%s\n' "rgbmocap" | vncpasswd -f > "$VNC_PASSWD_FILE"
+        local gen_pass=""
+        if command -v python3 >/dev/null 2>&1; then
+            gen_pass="$(python3 -c 'import secrets, string; alpha = string.ascii_letters + string.digits; print("".join(secrets.choice(alpha) for _ in range(8)))')"
+        else
+            gen_pass="$(tr -dc 'A-Za-z0-9' </dev/urandom | head -c 8)"
+        fi
+        printf '%s\n' "$gen_pass" | vncpasswd -f > "$VNC_PASSWD_FILE"
         chmod 600 "$VNC_PASSWD_FILE"
-        echo "[rgbmocap-vnc] Initialized default VNC password ('rgbmocap') in $VNC_PASSWD_FILE"
+        echo "[rgbmocap-vnc] Initialized one-time VNC password ('$gen_pass') in $VNC_PASSWD_FILE"
+        echo "[rgbmocap-vnc] Change it anytime with: ./rgbmocap-vnc.sh passwd"
     else
         chmod 600 "$VNC_PASSWD_FILE"
     fi
@@ -403,7 +410,7 @@ print_connection_info() {
     if [ -n "$novnc_pid" ] && kill -0 "$novnc_pid" 2>/dev/null; then
         echo "  noVNC Web Port : TCP ${bind_addr}:${VNC_WEB_PORT} -> 127.0.0.1:${VNC_PORT}"
     fi
-    echo "  VNC Password   : ${VNC_PASSWD_FILE} (default VNC password: rgbmocap — NOT SSH password)"
+    echo "  VNC Password   : ${VNC_PASSWD_FILE} (VNC password — NOT SSH password; reset via ./rgbmocap-vnc.sh passwd)"
     echo ""
     echo "Connect from MacBook:"
     if [ "$bind_addr" = "0.0.0.0" ] && [ -n "$ts_ip" ]; then
