@@ -48,7 +48,7 @@ DEFAULT_VIDEO_PREPARATION = {
 # suffixes) changes no inference inputs; Windows retains its exact behavior.
 # Complete-byte matching: any later numerical edit still invalidates caches.
 PLATFORM_ONLY = {
-    "1fa8672c2491f12f36bf33e6f533fecbf36aec77d6f9e8caafeb67d8dd3a30fa": "883d9dde808cf27c86611cb85f0e28ffcb3541639d417d2f68c4c7e1b2d00855",  # worker.py
+    "bfa33b81ea236f20cc2edbc62715e3a06c66b1d9c560a930d524a96d2919c03a": "28c707e65e32d00a83aa8c437dec827310dd9acd1e5979c7c1cb77ea12f6a39f",  # worker.py
     "b6d91ac3bedd245c6be83ac821a6cf87d06e34fd16ed0cd27f6c67a2c4d6ba97": "74512a9b2fb87f4fafb9f0bc963f5b5887e4069ffc59c24f656f984b9c8066fd",  # engines.py
     "71fec3262352180dc77997e396cd0e2dcb60a9ff0112ce1dbb5a7559f818d9ab": "7b25e1eb57ed810bdf995a918d7b7633e7e558c25f982ba273f7d64783105ec3",  # correction.py
     "6e10fe5da6b66c2e265f092f152f02cdfcf4fa7bbf6033c34ade38e57fd4c2d1": "7d1061f7f56e6c47a7a9660979616fb751dd8da36f39f0f4ed72a3b81135e04d",  # handflow_engine.py
@@ -57,10 +57,10 @@ PLATFORM_ONLY = {
     "b09f4ce0578fdc2b649fdac14fb242bd0d7e9daa10c14314a63f34fba7dea2cc": "b82861ea8496949c3b7d914a4b6eecf6400e61dcc008a188e2b7504c317a3012",  # flow_hamer.py
     "bbbf968f1177b86b2ad9863e6918f56b897fb0cd05624d1685d7a292eec654bb": "6fb33f433ece03ef19099a86d803a31a2b67ac23c70aa95a892906afc20e4d7a",  # flow_correction.py
     "8fa0b159c5567b2820a7ff19773a136057be0548ec4b223370b54cf043289522": "2e4533bdd021f57cc01baeb4c36ffe396d68ca512b743a5fd4d2cad158af65e7",  # gvhmr_preprocess.py
-    "07c1c33a6568d01efbc6d010671a4c1d9804879400b28d59ba29245e3190c26a": "5c90318cfc520bfad4f84d0239a47bdc38b95be14f2f3fc79baf9d9c7e9f32ba",  # mamma_pipeline.py
+    "13636b0f6f43dac58c351965230114c4d35c835ec703c04074aed32d06abee8d": "5dbe34ad2bfeddf4e14990a94594a1566b00952943d42ee38eb313598f8024f8",  # mamma_pipeline.py
     "8c364e7e230a10620e2b27f55b2d23d8e550cc76f858b514d2bbe71f1454a4ee": "68ae06b6c230612066591c2380506dae6886b2ccb779d79c938ff14cb9894b0d",  # runtime_registry.py
-    "75cf6b8b929c389d42f78feb38dd3bab0fac1f04cb59c5797469132fa6073b43": "e3d094bbc21a7af4aa64dc857f004d7d15fdf931e163ec137ce53393301181ba",  # flow_backend adapter: flow_camera
-    "7e9ecae747c415c63259e8a18426b7e2a8c66ce3ff8ee480ae9ccb6f2962447a": "6d9081574acbb859153820cc8d5c57676d15c70261043d7b0035a395875e6ac2",  # flow_backend adapter: flow_features
+    "7053916d76cc80d0957e5c699779d439289db54e9b578b74e2a606e4d6004adc": "6300b9920d7981218791e9dd580a5ff61ff6472bb4cf54bc28ab3f774484ec5d",  # flow_backend adapter: flow_camera
+    "b4789a1202e1c7f903f8d8b83d51fedc14071614d5409ff39b8712306c8525bb": "b83371f5e3728a176771c18e42f282bfb8e1b81ca9d623c528aaf6cc3a6f5624",  # flow_backend adapter: flow_features
     "fae955b205fb3f48b5e57151bbc52c2cb0b43d3c74f314ed501caef251646849": "11164f85046c4548f58bc74298b34e1f01b6b4b33309b314f4307d7a37b72a1b",  # flow_backend adapter: flowhmr
 }
 

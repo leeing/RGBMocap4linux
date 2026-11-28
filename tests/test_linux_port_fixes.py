@@ -10,7 +10,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from mocap import cache_compat, flow_backend, gemx_runtime, model_manager, models, paths, process_group, processing_guard, resource_cache
+from mocap import cache_compat, flow_backend, gemx_runtime, model_manager, models, paths, process_group, processing_guard, prompthmr_cache, resource_cache
 from mocap.paths import ROOT
 from mocap.storage import hard_link, sha256
 
@@ -135,6 +135,18 @@ class LinuxPortFixesTest(unittest.TestCase):
 
         corr_digest = sha256(ROOT / "mocap/correction.py")
         self.assertIn(corr_digest, cache_compat.COMPATIBLE_CODE["correction.py"].values())
+
+        phmr_path = ROOT / "mocap/prompthmr_pipeline.py"
+        phmr_digest = sha256(phmr_path)
+        self.assertIn(phmr_digest, prompthmr_cache.DEFAULT_VIDEO_PREPARATION)
+        self.assertEqual(
+            prompthmr_cache.default_video_code_hash(phmr_path),
+            prompthmr_cache.DEFAULT_VIDEO_PREPARATION[phmr_digest],
+        )
+        self.assertEqual(
+            prompthmr_cache.inference_code_hash(phmr_path),
+            "b3098bbc038f9f5e25c9b9e96c9ec4fa2116226f74c645089bd328014f024e7d",
+        )
 
     def test_process_group_kill_group_terminates_session_and_descendant(self) -> None:
         child_script = (
