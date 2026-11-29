@@ -5,12 +5,14 @@ from dataclasses import dataclass
 import json
 import os
 from pathlib import Path
+import subprocess
 from typing import Any
 
 from .paths import ROOT
 from .platform_paths import runtime_python
 
 UPSTREAM_REPO = "https://github.com/gaomingqi/sam-body4d.git"
+UPSTREAM_COMMIT = "21af1020979ef32ddf6be3597ef59a68bad2f1bf"
 PROFILE_VERSION = 1
 DEFAULT_BATCH_SIZE = 16
 
@@ -135,6 +137,61 @@ def runtime_dir(root: Path = ROOT) -> Path:
 
 def receipt_path(root: Path = ROOT) -> Path:
     return Path(root).resolve() / ".setup" / "sambody4d-runtime.json"
+
+
+def gradio_config_path(root: Path = ROOT) -> Path:
+    return Path(root).resolve() / ".setup" / "sambody4d" / "gradio-body4d.yaml"
+
+
+def common_repo_root(root: Path = ROOT) -> Path | None:
+    """Return parent of git common dir (the main worktree root when running in a worktree)."""
+    try:
+        proc = subprocess.run(
+            ["git", "-C", str(Path(root).resolve()), "rev-parse", "--path-format=absolute", "--git-common-dir"],
+            capture_output=True,
+            text=True,
+            timeout=5.0,
+        )
+        if proc.returncode == 0:
+            raw = proc.stdout.strip()
+            if raw:
+                return Path(raw).resolve().parent
+    except Exception:
+        pass
+    return None
+
+
+def engine_state(engine: Path | None = None, *, root: Path = ROOT) -> dict[str, Any]:
+    eng = Path(engine).resolve() if engine is not None else engine_dir(root)
+    commit: str | None = None
+    dirty = False
+    if eng.is_dir():
+        try:
+            rev = subprocess.run(
+                ["git", "-C", str(eng), "rev-parse", "HEAD"],
+                capture_output=True,
+                text=True,
+                timeout=5.0,
+            )
+            if rev.returncode == 0:
+                commit = rev.stdout.strip() or None
+            st = subprocess.run(
+                ["git", "-C", str(eng), "status", "--porcelain"],
+                capture_output=True,
+                text=True,
+                timeout=5.0,
+            )
+            if st.returncode == 0:
+                dirty = bool(st.stdout.strip())
+        except Exception:
+            commit = None
+            dirty = False
+    return {
+        "commit": commit,
+        "pinned": UPSTREAM_COMMIT,
+        "matches_pin": commit == UPSTREAM_COMMIT,
+        "dirty": dirty,
+    }
 
 
 def _file_ready(path: Path) -> bool:
@@ -292,6 +349,7 @@ def status(root: Path = ROOT, ckpt_root: str | Path | None = None) -> dict[str, 
     else:
         info["error"] = "SAM-Body4D runtime is not installed (run ./setup_sambody4d.sh)"
 
+    info["engine_state"] = engine_state(Path(info["engine"]), root=root)
     info["checkpoints"] = ready_checkpoints(resolved_ckpt, root=root, include_occlusion=True)
     return info
 

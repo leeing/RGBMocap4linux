@@ -1151,7 +1151,169 @@ def _resolve_blend_bundle_target(requested_blend: Path) -> Path:
     return folder / target.name
 
 
+def cmd_sambody4d_selftest(args: argparse.Namespace) -> int:
+    import shutil
+    import numpy as np
+    from mocap.sambody4d_pipeline import run_sambody4d
+    from mocap.sambody4d_runtime import (
+        command as sb_command,
+        ready_checkpoints,
+        status as sambody4d_status,
+    )
+    from mocap.sambody4d_schema import read_ply_header, validate_manifest
+
+    ckpt_override = getattr(args, "ckpt_root", None)
+    st = sambody4d_status(ROOT, ckpt_root=ckpt_override)
+    eng_state = st.get("engine_state") or {}
+    checks: list[dict[str, object]] = []
+
+    def add_check(name: str, state: str, detail: str) -> None:
+        checks.append({"name": name, "status": state, "detail": detail})
+
+    add_check(
+        "runtime_installed",
+        "PASS" if st.get("installed") and st.get("cuda_verified") else "FAIL",
+        f"installed={st.get('installed')} cuda={st.get('cuda_verified')} gpu={st.get('gpu_name') or '-'}",
+    )
+
+    pin_msg = f"commit={eng_state.get('commit')} pinned={eng_state.get('pinned')} dirty={eng_state.get('dirty')}"
+    if eng_state.get("matches_pin"):
+        add_check("upstream_pin", "PASS", pin_msg)
+    else:
+        add_check("upstream_pin", "WARN", f"Commit mismatch ({pin_msg})")
+
+    ck_root = (st.get("checkpoints") or {}).get("ckpt_root")
+    ck = ready_checkpoints(ck_root, root=ROOT, include_occlusion=False)
+    add_check(
+        "core_checkpoints",
+        "PASS" if ck.get("core_ready") else "FAIL",
+        "all core checkpoints present" if ck.get("core_ready") else f"missing: {', '.join(ck.get('required_missing', []))}",
+    )
+
+    # Layer 1: Python API contract check (no weights loaded)
+    if st.get("installed") and st.get("engine_exists"):
+        try:
+            cmd = sb_command([ROOT / "mocap" / "sambody4d_contract.py", "--engine", st["engine"]], root=ROOT)
+            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=120.0)
+            lines = [ln.strip() for ln in proc.stdout.splitlines() if ln.strip()]
+            contract = json.loads(lines[-1]) if lines else {"ok": False, "checks": []}
+            for item in contract.get("checks", []):
+                add_check(
+                    f"contract.{item['name']}",
+                    "PASS" if item.get("ok") else "FAIL",
+                    str(item.get("detail", "")),
+                )
+            if not contract.get("checks"):
+                add_check("contract", "FAIL", proc.stderr[-400:] or f"exit={proc.returncode}")
+        except Exception as exc:
+            add_check("contract", "FAIL", str(exc))
+    else:
+        add_check("contract", "FAIL", "runtime or engine missing")
+
+    # Layer 2: Real GPU short-clip end-to-end check
+    video_arg = getattr(args, "video", None) or os.environ.get("SAMBODY4D_SELFTEST_VIDEO")
+    selftest_dir: Path | None = None
+    if not video_arg:
+        add_check("e2e_inference", "SKIP", "no --video or SAMBODY4D_SELFTEST_VIDEO provided")
+    elif any(c["status"] == "FAIL" for c in checks):
+        add_check("e2e_inference", "SKIP", "skipped because Layer 1 failed")
+    else:
+        stamp = time.strftime("%Y%m%d_%H%M%S")
+        selftest_dir = ROOT / "cache" / "sambody4d-selftest" / stamp
+        seconds = float(getattr(args, "seconds", 1.0) or 1.0)
+        batch_size = int(getattr(args, "batch_size", 16) or 16)
+        keep = bool(getattr(args, "keep", False))
+        try:
+            summary = run_sambody4d(
+                video_arg,
+                output_dir=selftest_dir,
+                start=0.0,
+                end=seconds,
+                batch_size=batch_size,
+                occlusion_recovery=False,
+                ckpt_root=ckpt_override,
+                root=ROOT,
+            )
+            manifest_path = Path(summary["manifest"])
+            m_errors = validate_manifest(manifest_path)
+            add_check(
+                "e2e_manifest",
+                "PASS" if not m_errors else "FAIL",
+                "manifest v1 valid" if not m_errors else "; ".join(m_errors),
+            )
+            tracks = summary.get("tracks") or []
+            add_check(
+                "e2e_tracks",
+                "PASS" if len(tracks) >= 1 else "FAIL",
+                f"{len(tracks)} track(s)",
+            )
+            mesh_root = Path(summary["mesh_root"])
+            ply_files = sorted(mesh_root.rglob("*.ply")) if mesh_root.is_dir() else []
+            vcounts = {read_ply_header(p)["vertex_count"] for p in ply_files}
+            add_check(
+                "e2e_meshes",
+                "PASS" if len(ply_files) > 0 and len(vcounts) == 1 else "FAIL",
+                f"ply_count={len(ply_files)} vertex_counts={sorted(vcounts)}",
+            )
+
+            total_rows = 0
+            nan_ok = True
+            nan_detail = []
+            for tr in tracks:
+                npz_path = selftest_dir / tr["params_file"]
+                with np.load(npz_path, allow_pickle=False) as npz:
+                    rows = int(len(npz["frame_index"]))
+                    total_rows += rows
+                    for key in ("pred_joint_coords", "pred_keypoints_3d"):
+                        if key not in npz:
+                            nan_ok = False
+                            nan_detail.append(f"{tr['params_file']}: missing {key}")
+                        elif not np.isfinite(npz[key]).all():
+                            nan_ok = False
+                            nan_detail.append(f"{tr['params_file']}: non-finite {key}")
+            add_check(
+                "e2e_params_rows",
+                "PASS" if total_rows == len(ply_files) and total_rows > 0 else "FAIL",
+                f"npz_rows={total_rows} ply_count={len(ply_files)}",
+            )
+            add_check(
+                "e2e_params_finite",
+                "PASS" if nan_ok else "FAIL",
+                "all pred_joint_coords/pred_keypoints_3d finite" if nan_ok else "; ".join(nan_detail),
+            )
+            overlays = [Path(p) for p in summary.get("overlay_videos", []) if Path(p).is_file() and Path(p).stat().st_size > 0]
+            add_check(
+                "e2e_overlay_video",
+                "PASS" if len(overlays) >= 1 else "FAIL",
+                f"{len(overlays)} overlay video(s)",
+            )
+        except Exception as exc:
+            add_check("e2e_inference", "FAIL", str(exc))
+        finally:
+            if selftest_dir is not None and not keep and selftest_dir.exists():
+                shutil.rmtree(selftest_dir, ignore_errors=True)
+
+    failed = any(c["status"] == "FAIL" for c in checks)
+    payload = {
+        "ok": not failed,
+        "output_dir": str(selftest_dir) if (selftest_dir and getattr(args, "keep", False)) else None,
+        "checks": checks,
+    }
+    if getattr(args, "json", False):
+        print(json.dumps(payload, indent=2, ensure_ascii=False))
+    else:
+        print("=== SAM-Body4D Self-Test ===")
+        for c in checks:
+            print(f"  [{c['status']:<4}] {c['name']:<38} {c['detail']}")
+        if payload["output_dir"]:
+            print(f"  Kept selftest output: {payload['output_dir']}")
+    return 1 if failed else 0
+
+
 def cmd_sambody4d(args: argparse.Namespace) -> int:
+    if getattr(args, "selftest", False):
+        return cmd_sambody4d_selftest(args)
+
     from mocap.sambody4d_pipeline import run_sambody4d
     from mocap.sambody4d_runtime import format_missing_gated_instructions, status as sambody4d_status
 
@@ -1161,10 +1323,15 @@ def cmd_sambody4d(args: argparse.Namespace) -> int:
             print(json.dumps(st, indent=2, ensure_ascii=False))
             return 0 if st.get("installed") else 1
         ck = st.get("checkpoints") or {}
+        es = st.get("engine_state") or {}
         print("=== SAM-Body4D Status ===")
         print(f"  Runtime Installed : {'yes' if st.get('installed') else 'no'}")
         print(f"  Python            : {st.get('python')}")
         print(f"  Engine            : {st.get('engine')} (exists={st.get('engine_exists')})")
+        print(
+            f"  Upstream Commit   : {es.get('commit') or '-'} "
+            f"(matches_pin={es.get('matches_pin')}, dirty={es.get('dirty')})"
+        )
         print(f"  CUDA Verified     : {st.get('cuda_verified')} ({st.get('gpu_name') or '-'})")
         print(f"  Checkpoint Root   : {ck.get('ckpt_root')}")
         print(f"  Public Checkpoints: {len(ck.get('public_ready', []))}/{len(ck.get('public_ready', [])) + len(ck.get('public_missing', []))}")
@@ -1189,7 +1356,9 @@ def cmd_sambody4d(args: argparse.Namespace) -> int:
     )
     print("\n=== SAM-Body4D 4D Reconstruction Complete ===")
     print(f"  Output Dir     : {summary['output_dir']}")
+    print(f"  Manifest       : {summary['manifest']}")
     print(f"  Meshes (.ply)  : {summary['mesh_count']} ({summary['mesh_root']})")
+    print(f"  Tracks (npz)   : {len(summary.get('tracks', []))} ({summary['params_root']})")
     for vid in summary.get("overlay_videos", []):
         print(f"  Overlay Video  : {vid}")
     if summary.get("blend_path"):
@@ -1734,7 +1903,10 @@ def build_parser() -> argparse.ArgumentParser:
     p_sb.add_argument("--ckpt-root", default=None, help="Override SAM-Body4D checkpoint root directory.")
     p_sb.add_argument("--export-blend", default=None, metavar="OUT.blend", help="Export animated .ply sequence to headless Blender .blend.")
     p_sb.add_argument("--status", action="store_true", help="Show SAM-Body4D runtime & checkpoint readiness and exit.")
-    p_sb.add_argument("--json", action="store_true", help="With --status, emit JSON.")
+    p_sb.add_argument("--selftest", action="store_true", help="Run SAM-Body4D API contract check and (with --video) end-to-end smoke test.")
+    p_sb.add_argument("--seconds", type=float, default=1.0, help="With --selftest --video, trim duration in seconds (default: 1.0).")
+    p_sb.add_argument("--keep", action="store_true", help="With --selftest, keep temporary cache output directory.")
+    p_sb.add_argument("--json", action="store_true", help="With --status or --selftest, emit JSON.")
     p_sb.set_defaults(func=cmd_sambody4d)
 
     return parser
