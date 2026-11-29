@@ -71,16 +71,62 @@ You can also invoke via `run --model sambody4d`:
 ```
 
 Outputs include:
+- `manifest.json`: versioned output contract (`rgbmocap.sambody4d.result`, v1)
+- `params/track_<id>.npz`: per-track SAM 3D Body & MHR parameters saved without pickle
 - `4d_*.mp4`: rendered 4D mesh overlay video
 - `mesh_4d_individual/<person_id>/*.ply`: per-frame 3D meshes
 - `focal_4d_individual/<person_id>/*.json`: per-frame focal length & camera translation
-- `sambody4d_summary.json`: run metadata
+- `sambody4d_summary.json`: run summary (includes `manifest` path and `tracks`)
 - Optional `.blend`: animated Blender 4.5 scene importing each person's `.ply` sequence
+
+## Output contract (manifest v1)
+
+When a run finishes cleanly, `manifest.json` is written atomically at the output directory root with:
+- `schema`: `"rgbmocap.sambody4d.result"`, `schema_version`: `1`, `status`: `"complete"`
+- `video`, `run_video`, `trim` (`start`, `end`), `fps`, `batch_size`, `occlusion_recovery`, `adapter_version`, `elapsed_sec`, `created_utc`
+- `engine`: `{commit, pinned, matches_pin, dirty}`
+- `coordinate_systems`:
+  - `ply`: `"opengl_camera: (pred_vertices+pred_cam_t) rotated 180deg about X; Y up, -Z forward, meters"`
+  - `params`: `"sam_3d_body native camera frame (OpenCV x right, y down, z forward) + pred_cam_t; upstream mesh folders index per-frame order (pid+1), use track_id for identity"`
+- `people`: list of tracked people, each pointing to `params_file` (`params/track_<id>.npz`), `rows`, `first_frame`, `last_frame`, `mesh_folders`, `vertex_count`, `face_count`
+- `files`: `overlay_videos`, `mesh_root`, `focal_root`, `params_root`, `mesh_count`, `mesh_folders`, `blend_path`
+
+Note the distinction between `mesh_4d_individual/<person_id>/` and `track_id`: upstream names mesh folders by the per-frame index (`pid+1`), so if a person temporarily disappears in a frame, folder numbering shifts; `params/track_<id>.npz` is keyed by the persistent SAM 3 `track_id` and records `mesh_folder` per row.
+
+Each `params/track_<id>.npz` stores `frame_index`, `mesh_folder`, and float32 arrays (no pickle): `bbox`, `focal_length`, `pred_keypoints_3d`, `pred_keypoints_2d`, `pred_cam_t`, `pred_pose_raw`, `global_rot`, `body_pose_params`, `hand_pose_params`, `scale_params`, `shape_params`, `expr_params`, `pred_joint_coords` (127 MHR joints), `pred_global_rots`, `mhr_model_params`.
+
+## Upstream pinning & tracking
+
+`third_party/sam-body4d/` is pinned to `UPSTREAM_COMMIT` in `mocap/sambody4d_runtime.py`. Setup keeps the upstream checkout clean (external configs are written to `.setup/sambody4d/gradio-body4d.yaml` and per-run `body4d_run.yaml`).
+
+To test upgrading the upstream checkout:
+1. Fetch, install, and run the Python API contract check against a target ref (automatically rolls back to the previous commit on failure):
+   ```bash
+   ./setup_sambody4d.sh --engine-ref origin/main
+   ```
+2. Run the end-to-end self-test on a short clip:
+   ```bash
+   ./rgbmocap-cli.sh sambody4d --selftest --video /path/to/clip.mp4 --seconds 1.0 --batch-size 4
+   ```
+3. Only after `--selftest` passes, update `UPSTREAM_COMMIT` in `mocap/sambody4d_runtime.py` and commit.
+
+## Self-test
+
+Run Layer 1 (runtime readiness, pin status, core checkpoints, and Python API contract checks without loading weights):
+```bash
+./rgbmocap-cli.sh sambody4d --selftest
+```
+
+Add `--video` (or set `SAMBODY4D_SELFTEST_VIDEO`) to also run Layer 2 (real GPU short-clip inference, manifest validation, PLY/npz row parity, and finite joint checks under `cache/sambody4d-selftest/`):
+```bash
+./rgbmocap-cli.sh sambody4d --selftest --video /path/to/clip.mp4 --seconds 1.0 --batch-size 4
+```
+Pass `--keep` to retain the temporary selftest output directory, or `--json` for machine-readable output.
 
 ## Gradio Web UI
 
-Launch the interactive Gradio UI bound to `0.0.0.0:7860`:
+Launch the interactive Gradio UI bound by default to `127.0.0.1:7860` (uses external config `.setup/sambody4d/gradio-body4d.yaml`, keeping the upstream checkout clean):
 ```bash
 ./rgbmocap-sambody4d-gradio.sh
 ```
-Then open `http://<host-ip>:7860` in your browser.
+Use SSH port forwarding (`ssh -L 7860:127.0.0.1:7860 <host>`) for remote access, or pass `--host=0.0.0.0` (unauthenticated; prints a warning). Then open `http://127.0.0.1:7860` in your browser.
