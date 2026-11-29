@@ -10,7 +10,7 @@ from unittest import mock
 
 import numpy as np
 
-from mocap import sambody4d_contract, sambody4d_runtime, sambody4d_schema
+from mocap import sambody4d_contract, sambody4d_mhr2smpl, sambody4d_runtime, sambody4d_schema
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
@@ -184,6 +184,127 @@ class SamBody4DTests(unittest.TestCase):
 
     def test_contract_shares_schema_param_keys(self) -> None:
         self.assertIs(sambody4d_contract.PARAM_KEYS, sambody4d_schema.PARAM_KEYS)
+
+    def test_read_ply_mesh_vertices_and_faces(self) -> None:
+        import struct
+
+        verts = np.array(
+            [[0.0, 0.0, 0.0], [1.0, 0.5, -0.25], [0.25, 1.5, 0.75], [-0.5, 0.25, 1.0]],
+            dtype=np.float32,
+        )
+        faces = np.array([[0, 1, 2], [0, 2, 3]], dtype=np.int32)
+        header = (
+            "ply\n"
+            "format binary_little_endian 1.0\n"
+            f"element vertex {len(verts)}\n"
+            "property float x\n"
+            "property float y\n"
+            "property float z\n"
+            "property uchar red\n"
+            "property uchar green\n"
+            "property uchar blue\n"
+            "property uchar alpha\n"
+            f"element face {len(faces)}\n"
+            "property list uchar int vertex_indices\n"
+            "end_header\n"
+        ).encode("ascii")
+        buf = bytearray(header)
+        for v in verts:
+            buf.extend(struct.pack("<3f4B", float(v[0]), float(v[1]), float(v[2]), 200, 100, 50, 255))
+        for f in faces:
+            buf.extend(struct.pack("<B3i", 3, int(f[0]), int(f[1]), int(f[2])))
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / "mesh.ply"
+            p.write_bytes(bytes(buf))
+            out = sambody4d_schema.read_ply_mesh(p, load_faces=True)
+            np.testing.assert_allclose(out["vertices"], verts, atol=1e-6)
+            np.testing.assert_array_equal(out["faces"], faces)
+
+    def test_fill_timeline_gaps_holds_last_observation(self) -> None:
+        fidx = np.array([2, 3, 5], dtype=np.int32)
+        arr = np.array([[1.0, 2.0], [3.0, 4.0], [5.0, 6.0]], dtype=np.float32)
+        dense, obs, filled = sambody4d_mhr2smpl.fill_timeline_gaps(fidx, {"x": arr})
+        self.assertEqual(dense.tolist(), [2, 3, 4, 5])
+        self.assertEqual(obs.tolist(), [True, True, False, True])
+        np.testing.assert_allclose(filled["x"][2], arr[1])
+        np.testing.assert_allclose(filled["x"][3], arr[2])
+
+    def test_smpl22_fk_and_npz_bvh_fbx_export(self) -> None:
+        from mocap.export import PARENTS
+
+        rest = np.zeros((22, 3), dtype=np.float32)
+        for j in range(1, 22):
+            p = int(PARENTS[j])
+            rest[j] = rest[p] + np.array([0.05 * ((j % 3) - 1), 0.12, 0.02], dtype=np.float32)
+
+        t = 8
+        rng = np.random.default_rng(42)
+        go = rng.normal(0.0, 0.15, size=(t, 3)).astype(np.float32)
+        bp = rng.normal(0.0, 0.1, size=(t, 63)).astype(np.float32)
+        betas_pf = np.zeros((t, 10), dtype=np.float32)
+        betas_fixed = np.zeros((10,), dtype=np.float32)
+        transl = np.stack([np.linspace(0.0, 0.5, t), np.zeros(t), np.linspace(0.0, -0.3, t)], axis=1).astype(np.float32)
+        dense_frames = np.arange(t, dtype=np.int32)
+        observed = np.ones(t, dtype=bool)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            out = sambody4d_mhr2smpl.export_track_files(
+                export_dir=Path(tmp),
+                track_id=1,
+                fps=30.0,
+                dense_frames=dense_frames,
+                observed=observed,
+                global_orient=go,
+                body_pose=bp,
+                betas_fixed=betas_fixed,
+                betas_per_frame=betas_pf,
+                transl=transl,
+                rest_joints=rest,
+                pve_mm=35.5,
+                write_bvh_file=True,
+                write_fbx_file=True,
+            )
+            npz_path = Path(out["npz_file"])
+            bvh_path = Path(out["bvh_file"])
+            fbx_path = Path(out["fbx_file"])
+            self.assertTrue(npz_path.is_file())
+            self.assertTrue(bvh_path.is_file())
+            self.assertTrue(fbx_path.is_file())
+
+            with np.load(npz_path, allow_pickle=False) as d:
+                self.assertEqual(str(d["schema"]), sambody4d_mhr2smpl.SMPL_EXPORT_SCHEMA)
+                self.assertEqual(d["global_orient"].shape, (t, 3))
+                self.assertEqual(d["body_pose"].shape, (t, 63))
+                self.assertEqual(d["joints_3d"].shape, (t, 22, 3))
+                self.assertTrue(np.isfinite(d["joints_3d"]).all())
+
+            bvh_text = bvh_path.read_text(encoding="ascii")
+            self.assertIn("HIERARCHY", bvh_text)
+            self.assertIn(f"Frames: {t}", bvh_text)
+
+            fbx_head = fbx_path.read_bytes()[:20]
+            self.assertEqual(fbx_head, b"Kaydara FBX Binary  ")
+
+    def test_kabsch_align_smpl_exact_recovery(self) -> None:
+        from scipy.spatial.transform import Rotation
+
+        rng = np.random.default_rng(7)
+        v0 = rng.normal(size=(3, 200, 3)).astype(np.float32)
+        j0 = np.array([0.01, -0.22, 0.03], dtype=np.float32)
+        true_go = np.array([[0.1, 2.9, -0.2], [-0.4, -1.7, 0.3], [0.0, 0.0, 0.0]], dtype=np.float32)
+        true_tr = np.array([[1.2, -0.5, -3.4], [-0.8, 0.2, -2.1], [0.0, 0.0, -1.5]], dtype=np.float32)
+        vt = np.empty_like(v0)
+        for i in range(3):
+            rmat = Rotation.from_rotvec(true_go[i]).as_matrix()
+            vt[i] = (v0[i] - j0) @ rmat.T + j0 + true_tr[i]
+
+        go_est, tr_est, pve_mm = sambody4d_mhr2smpl.kabsch_align_smpl(v0, vt, j0)
+        self.assertLess(pve_mm, 1e-3)
+        np.testing.assert_allclose(tr_est, true_tr, atol=1e-5)
+        for i in range(3):
+            r_true = Rotation.from_rotvec(true_go[i]).as_matrix()
+            r_est = Rotation.from_rotvec(go_est[i]).as_matrix()
+            np.testing.assert_allclose(r_est, r_true, atol=1e-5)
 
 
 if __name__ == "__main__":

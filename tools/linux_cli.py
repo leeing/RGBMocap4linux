@@ -1310,15 +1310,57 @@ def cmd_sambody4d_selftest(args: argparse.Namespace) -> int:
     return 1 if failed else 0
 
 
+def _print_sambody4d_smpl_export(exp: dict) -> None:
+    print("\n=== SAM-Body4D MHR->SMPL Export Complete ===")
+    print(f"  Export Dir     : {exp['export_dir']}")
+    print(f"  Manifest       : {exp['manifest']}")
+    print(f"  Skeleton       : {exp['skeleton']} (has_fingers={exp['has_fingers']}, fps={exp['fps']})")
+    for tr in exp.get("tracks", []):
+        parts = [f"npz={Path(tr['npz_file']).name}"]
+        if tr.get("bvh_file"):
+            parts.append(f"bvh={Path(tr['bvh_file']).name}")
+        if tr.get("fbx_file"):
+            parts.append(f"fbx={Path(tr['fbx_file']).name}")
+        print(
+            f"  Track {tr['track_id']:<3}      : {tr['frames']} frames "
+            f"(obs={tr['observed_frames']}, gaps={tr['gap_frames']}, PVE={tr['pve_mm']:.1f}mm) | {', '.join(parts)}"
+        )
+    print(f"  Export Elapsed : {exp['elapsed_sec']}s")
+
+
 def cmd_sambody4d(args: argparse.Namespace) -> int:
     if getattr(args, "selftest", False):
         return cmd_sambody4d_selftest(args)
 
+    from mocap.sambody4d_mhr2smpl import export_sambody4d_smpl, mhr2smpl_ready
     from mocap.sambody4d_pipeline import run_sambody4d
     from mocap.sambody4d_runtime import format_missing_gated_instructions, status as sambody4d_status
 
+    from_dir = getattr(args, "from_dir", None)
+    want_bvh = bool(getattr(args, "export_bvh", False))
+    want_fbx = bool(getattr(args, "export_fbx", False))
+    want_smpl = bool(getattr(args, "export_smpl", False)) or want_bvh or want_fbx
+
+    if from_dir:
+        exp = export_sambody4d_smpl(
+            from_dir,
+            export_dir=getattr(args, "export_dir", None),
+            write_bvh_file=want_bvh,
+            write_fbx_file=want_fbx,
+            tracks=getattr(args, "track", None),
+            ckpt_root=getattr(args, "ckpt_root", None),
+            root=ROOT,
+        )
+        if getattr(args, "json", False):
+            print(json.dumps(exp, indent=2, ensure_ascii=False))
+        else:
+            _print_sambody4d_smpl_export(exp)
+        return 0
+
     if getattr(args, "status", False) or not getattr(args, "video", None):
         st = sambody4d_status(ROOT, ckpt_root=getattr(args, "ckpt_root", None))
+        m2s = mhr2smpl_ready(ckpt_root=(st.get("checkpoints") or {}).get("ckpt_root"), root=ROOT)
+        st["mhr2smpl"] = m2s
         if getattr(args, "json", False):
             print(json.dumps(st, indent=2, ensure_ascii=False))
             return 0 if st.get("installed") else 1
@@ -1336,6 +1378,10 @@ def cmd_sambody4d(args: argparse.Namespace) -> int:
         print(f"  Checkpoint Root   : {ck.get('ckpt_root')}")
         print(f"  Public Checkpoints: {len(ck.get('public_ready', []))}/{len(ck.get('public_ready', [])) + len(ck.get('public_missing', []))}")
         print(f"  Gated Checkpoints : {len(ck.get('gated_ready', []))}/{len(ck.get('gated_ready', [])) + len(ck.get('gated_missing', []))}")
+        print(
+            f"  MHR2SMPL Converter: {'ready' if m2s.get('ready') else 'not ready'} "
+            f"(weights={m2s.get('weights_ready')}, smpl_model={bool(m2s.get('smpl_model'))})"
+        )
         if st.get("error"):
             print(f"  Note              : {st['error']}")
         if ck.get("gated_missing"):
@@ -1364,6 +1410,18 @@ def cmd_sambody4d(args: argparse.Namespace) -> int:
     if summary.get("blend_path"):
         print(f"  Blender Scene  : {summary['blend_path']}")
     print(f"  Total Elapsed  : {summary['elapsed_sec']}s")
+
+    if want_smpl:
+        exp = export_sambody4d_smpl(
+            summary["output_dir"],
+            export_dir=getattr(args, "export_dir", None),
+            write_bvh_file=want_bvh,
+            write_fbx_file=want_fbx,
+            tracks=getattr(args, "track", None),
+            ckpt_root=getattr(args, "ckpt_root", None),
+            root=ROOT,
+        )
+        _print_sambody4d_smpl_export(exp)
     return 0
 
 
@@ -1902,6 +1960,12 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_sb.add_argument("--ckpt-root", default=None, help="Override SAM-Body4D checkpoint root directory.")
     p_sb.add_argument("--export-blend", default=None, metavar="OUT.blend", help="Export animated .ply sequence to headless Blender .blend.")
+    p_sb.add_argument("--from-dir", default=None, metavar="DIR", help="Post-process an existing SAM-Body4D output directory without re-running inference.")
+    p_sb.add_argument("--export-smpl", action="store_true", help="Convert MHR meshes to standard SMPL22 .npz via mhr2smpl.")
+    p_sb.add_argument("--export-bvh", action="store_true", help="Convert MHR meshes to SMPL22 .npz + .bvh via mhr2smpl.")
+    p_sb.add_argument("--export-fbx", action="store_true", help="Convert MHR meshes to SMPL22 .npz + binary .fbx via mhr2smpl.")
+    p_sb.add_argument("--export-dir", default=None, metavar="DIR", help="Destination directory for SMPL/BVH/FBX exports (default: <output_dir>/smpl_export).")
+    p_sb.add_argument("--track", type=int, action="append", default=None, help="Optional track_id filter for SMPL/BVH/FBX export (repeatable).")
     p_sb.add_argument("--status", action="store_true", help="Show SAM-Body4D runtime & checkpoint readiness and exit.")
     p_sb.add_argument("--selftest", action="store_true", help="Run SAM-Body4D API contract check and (with --video) end-to-end smoke test.")
     p_sb.add_argument("--seconds", type=float, default=1.0, help="With --selftest --video, trim duration in seconds (default: 1.0).")

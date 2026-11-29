@@ -561,10 +561,40 @@ def _upgrade_engine_ref(ref: str, uv: str, py: Path, eng: Path, env: dict[str, s
     return verify_info
 
 
+def _setup_mhr2smpl_assets(ckpt_dir: Path, env: dict[str, str]) -> None:
+    """Download/build pinned MHR->SMPL converter weights using a Python with numpy."""
+    try:
+        import numpy  # noqa: F401
+        from mocap.sambody4d_mhr2smpl import ensure_mhr2smpl_assets
+
+        res = ensure_mhr2smpl_assets(ckpt_root=ckpt_dir, root=ROOT)
+        print(f"[OK] MHR2SMPL converter assets ready in {res['model'].parent}")
+        return
+    except ImportError:
+        pass
+
+    candidates = [runtime_python(runtime_dir(ROOT)), ROOT / "runtime" / "bin" / "python"]
+    main_root = common_repo_root(ROOT)
+    if main_root is not None:
+        candidates.append(main_root / "runtime" / "bin" / "python")
+    py_bin = next((p for p in candidates if p.is_file()), None)
+    if py_bin is None:
+        raise RuntimeError("numpy is required to prepare mhr2smpl_mapping.npz; install runtime first.")
+    code = (
+        "import sys; from pathlib import Path; "
+        f"sys.path.insert(0, {str(ROOT)!r}); "
+        "from mocap.sambody4d_mhr2smpl import ensure_mhr2smpl_assets; "
+        f"res = ensure_mhr2smpl_assets(ckpt_root={str(ckpt_dir)!r}, root=Path({str(ROOT)!r})); "
+        "print('[OK] MHR2SMPL converter assets ready in', res['model'].parent)"
+    )
+    _run([str(py_bin), "-X", "utf8", "-B", "-c", code], env=env, desc="Preparing MHR2SMPL converter assets")
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="Setup SAM-Body4D isolated Linux runtime and checkpoints.")
     ap.add_argument("--ckpt-root", default=None, help="Checkpoint directory (default: <RGB_MOCAP_DATA>/models/sambody4d)")
     ap.add_argument("--checkpoints-only", action="store_true", help="Skip venv/package install; only download checkpoints and update config.")
+    ap.add_argument("--mhr2smpl-only", action="store_true", help="Only download/build pinned MHR->SMPL converter assets and exit.")
     ap.add_argument("--skip-checkpoints", action="store_true", help="Only build runtime & verify imports; skip checkpoint downloads.")
     ap.add_argument("--skip-occlusion-ckpts", action="store_true", help="Skip optional Diffusion-VAS & Depth-Anything V2 checkpoints.")
     ap.add_argument("--reinstall", action="store_true", help="Recreate runtime_sambody4d from scratch.")
@@ -574,8 +604,12 @@ def main(argv: list[str] | None = None) -> int:
     args = ap.parse_args(argv)
 
     env = _base_env()
-    eng = _ensure_engine(env)
     ckpt_dir = checkpoint_root(root=ROOT, ckpt_root=args.ckpt_root)
+    if args.mhr2smpl_only:
+        _setup_mhr2smpl_assets(ckpt_dir, env)
+        return 0
+
+    eng = _ensure_engine(env)
 
     if args.engine_ref:
         uv = _find_uv(env)
@@ -624,6 +658,10 @@ def main(argv: list[str] | None = None) -> int:
             print(format_missing_gated_instructions(ckpt_dir, ckpts["gated_missing"]))
         else:
             print("  [OK] All SAM-Body4D checkpoints (public + gated) are ready!")
+        try:
+            _setup_mhr2smpl_assets(ckpt_dir, env)
+        except Exception as exc:
+            print(f"  [WARN] Optional MHR2SMPL converter setup failed: {exc}", file=sys.stderr)
 
     return 0
 

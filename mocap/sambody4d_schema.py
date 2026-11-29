@@ -154,6 +154,26 @@ class ParamsRecorder:
         return summaries
 
 
+_PLY_SCALAR_DTYPES: dict[str, str] = {
+    "char": "<i1",
+    "int8": "<i1",
+    "uchar": "<u1",
+    "uint8": "<u1",
+    "short": "<i2",
+    "int16": "<i2",
+    "ushort": "<u2",
+    "uint16": "<u2",
+    "int": "<i4",
+    "int32": "<i4",
+    "uint": "<u4",
+    "uint32": "<u4",
+    "float": "<f4",
+    "float32": "<f4",
+    "double": "<f8",
+    "float64": "<f8",
+}
+
+
 def read_ply_header(path: Path) -> dict[str, Any]:
     """Read ASCII header of a PLY file (up to 4 KB) without loading geometry."""
     path = Path(path)
@@ -183,6 +203,104 @@ def read_ply_header(path: Path) -> dict[str, Any]:
     if fmt is None or vertex_count is None:
         raise ValueError(f"Incomplete PLY header in {path}")
     return {
+        "vertex_count": vertex_count,
+        "face_count": face_count,
+        "format": fmt,
+    }
+
+
+def read_ply_mesh(path: Path, *, load_faces: bool = False) -> dict[str, Any]:
+    """Read vertices (and optionally triangle faces) from a binary_little_endian PLY using pure numpy."""
+    path = Path(path)
+    data = path.read_bytes()
+    marker = b"end_header"
+    pos = data.find(marker, 0, 8192)
+    if pos < 0:
+        raise ValueError(f"PLY header exceeds 8192 bytes or lacks end_header: {path}")
+    body_offset = pos + len(marker)
+    if body_offset < len(data) and data[body_offset : body_offset + 1] == b"\r":
+        body_offset += 1
+    if body_offset < len(data) and data[body_offset : body_offset + 1] == b"\n":
+        body_offset += 1
+
+    header_text = data[:pos].decode("ascii", errors="replace")
+    lines = [ln.strip() for ln in header_text.splitlines() if ln.strip()]
+    if not lines or lines[0] != "ply":
+        raise ValueError(f"Not a valid PLY file: {path}")
+
+    fmt = None
+    vertex_count = None
+    face_count = 0
+    vertex_props: list[tuple[str, str]] = []
+    face_list_spec: tuple[str, str] | None = None
+    current_elem: str | None = None
+
+    for ln in lines[1:]:
+        parts = ln.split()
+        if parts[0] == "format" and len(parts) >= 2:
+            fmt = " ".join(parts[1:])
+        elif parts[0] == "element" and len(parts) >= 3:
+            current_elem = parts[1]
+            if current_elem == "vertex":
+                vertex_count = int(parts[2])
+            elif current_elem == "face":
+                face_count = int(parts[2])
+        elif parts[0] == "property":
+            if current_elem == "vertex" and len(parts) == 3:
+                dtype_code = _PLY_SCALAR_DTYPES.get(parts[1])
+                if dtype_code is None:
+                    raise ValueError(f"Unsupported PLY vertex property type {parts[1]!r} in {path}")
+                vertex_props.append((parts[2], dtype_code))
+            elif current_elem == "face" and len(parts) >= 5 and parts[1] == "list":
+                cnt_code = _PLY_SCALAR_DTYPES.get(parts[2])
+                idx_code = _PLY_SCALAR_DTYPES.get(parts[3])
+                if cnt_code is None or idx_code is None:
+                    raise ValueError(f"Unsupported PLY face list types {parts[2:4]!r} in {path}")
+                face_list_spec = (cnt_code, idx_code)
+
+    if fmt != "binary_little_endian 1.0":
+        raise ValueError(f"Unsupported PLY format {fmt!r} in {path} (expected 'binary_little_endian 1.0')")
+    if vertex_count is None or not vertex_props:
+        raise ValueError(f"Incomplete vertex definition in PLY header: {path}")
+
+    v_dtype = np.dtype(vertex_props)
+    v_nbytes = vertex_count * v_dtype.itemsize
+    if body_offset + v_nbytes > len(data):
+        raise ValueError(f"Truncated PLY vertex buffer in {path}")
+    v_arr = np.frombuffer(data, dtype=v_dtype, count=vertex_count, offset=body_offset)
+    for axis in ("x", "y", "z"):
+        if axis not in v_arr.dtype.names:
+            raise ValueError(f"PLY vertex missing {axis!r} property in {path}")
+    vertices = np.column_stack([v_arr["x"], v_arr["y"], v_arr["z"]]).astype(np.float32, copy=False)
+
+    faces: np.ndarray | None = None
+    if load_faces and face_count > 0:
+        if face_list_spec is None:
+            raise ValueError(f"PLY face list property missing in {path}")
+        cnt_dt = np.dtype(face_list_spec[0])
+        idx_dt = np.dtype(face_list_spec[1])
+        face_offset = body_offset + v_nbytes
+        tri_dt = np.dtype([("n", cnt_dt), ("idx", idx_dt, (3,))])
+        if face_offset + face_count * tri_dt.itemsize == len(data):
+            f_arr = np.frombuffer(data, dtype=tri_dt, count=face_count, offset=face_offset)
+            if np.all(f_arr["n"] == 3):
+                faces = np.asarray(f_arr["idx"], dtype=np.int32).copy()
+        if faces is None:
+            # General fallback for variable-length faces (fan-triangulates polygons)
+            tri_list: list[tuple[int, int, int]] = []
+            cursor = face_offset
+            for _ in range(face_count):
+                n = int(np.frombuffer(data, dtype=cnt_dt, count=1, offset=cursor)[0])
+                cursor += cnt_dt.itemsize
+                idxs = np.frombuffer(data, dtype=idx_dt, count=n, offset=cursor)
+                cursor += n * idx_dt.itemsize
+                for k in range(1, n - 1):
+                    tri_list.append((int(idxs[0]), int(idxs[k]), int(idxs[k + 1])))
+            faces = np.asarray(tri_list, dtype=np.int32)
+
+    return {
+        "vertices": vertices,
+        "faces": faces,
         "vertex_count": vertex_count,
         "face_count": face_count,
         "format": fmt,
