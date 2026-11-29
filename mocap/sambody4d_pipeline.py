@@ -1,11 +1,13 @@
 """Headless SAM-Body4D 4D human mesh recovery pipeline and Blender sequence exporter."""
 from __future__ import annotations
 
+from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import time
 from typing import Any
 
@@ -14,11 +16,16 @@ from .sambody4d_runtime import (
     DEFAULT_BATCH_SIZE,
     checkpoint_root,
     command,
+    common_repo_root,
     configuration,
+    engine_state,
     format_missing_gated_instructions,
     ready_checkpoints,
     write_body4d_config,
 )
+from .sambody4d_schema import build_manifest, read_ply_header
+
+ADAPTER_VERSION = 2
 
 
 def _runtime_env(engine_path: Path) -> dict[str, str]:
@@ -106,7 +113,9 @@ def _find_blender(blender_bin: str | Path | None = None, root: Path = ROOT) -> P
     data_env = os.environ.get("RGB_MOCAP_DATA")
     if data_env:
         candidates.append(Path(data_env).expanduser() / "runtime_character" / "blender")
-    candidates.append(Path("/root/RGBMocap4linux/runtime_character/blender"))
+    main_root = common_repo_root(Path(root))
+    if main_root is not None and main_root != Path(root).resolve():
+        candidates.append(main_root / "runtime_character" / "blender")
     which_bl = shutil.which("blender")
     if which_bl:
         candidates.append(Path(which_bl))
@@ -116,108 +125,11 @@ def _find_blender(blender_bin: str | Path | None = None, root: Path = ROOT) -> P
     return None
 
 
-_BLENDER_IMPORT_SCRIPT = r"""
-import json
-import os
-import sys
-from pathlib import Path
-import bpy
-
-argv = sys.argv
-sep = argv.index("--")
-payload = json.loads(Path(argv[sep + 1]).read_text(encoding="utf-8"))
-
-mesh_root = Path(payload["mesh_root"])
-out_blend = Path(payload["out_blend"])
-fps = float(payload.get("fps", 30.0))
-
-bpy.ops.wm.read_factory_settings(use_empty=True)
-scene = bpy.context.scene
-scene.render.fps = max(1, int(round(fps)))
-
-person_dirs = sorted([p for p in mesh_root.iterdir() if p.is_dir()], key=lambda p: p.name)
-max_frame = 1
-
-for pdir in person_dirs:
-    ply_files = sorted(pdir.glob("*.ply"))
-    if not ply_files:
-        continue
-    coll = bpy.data.collections.new(f"SAMBody4D_Person_{pdir.name}")
-    scene.collection.children.link(coll)
-    base_obj = None
-    use_shape_keys = True
-    frame_objs = []
-
-    for frame_idx, ply_path in enumerate(ply_files, start=1):
-        try:
-            bpy.ops.wm.ply_import(filepath=str(ply_path))
-        except RuntimeError:
-            continue
-        obj = bpy.context.active_object
-        if obj is None or len(obj.data.vertices) == 0:
-            if obj is not None:
-                mesh_data = obj.data
-                bpy.data.objects.remove(obj, do_unlink=True)
-                bpy.data.meshes.remove(mesh_data, do_unlink=True)
-            continue
-        max_frame = max(max_frame, frame_idx)
-        if base_obj is None:
-            base_obj = obj
-            base_obj.name = f"Person_{pdir.name}_4D"
-            for c in list(base_obj.users_collection):
-                c.objects.unlink(base_obj)
-            coll.objects.link(base_obj)
-            base_obj.shape_key_add(name="Basis", from_mix=False)
-            sk = base_obj.shape_key_add(name=f"f_{frame_idx:05d}", from_mix=False)
-            sk.value = 1.0
-            sk.keyframe_insert(data_path="value", frame=frame_idx)
-            if frame_idx > 1:
-                sk.value = 0.0
-                sk.keyframe_insert(data_path="value", frame=frame_idx - 1)
-            sk.value = 0.0
-            sk.keyframe_insert(data_path="value", frame=frame_idx + 1)
-            frame_objs.append((frame_idx, base_obj))
-            continue
-
-        if use_shape_keys and len(obj.data.vertices) == len(base_obj.data.vertices):
-            sk = base_obj.shape_key_add(name=f"f_{frame_idx:05d}", from_mix=False)
-            coords = [0.0] * (len(obj.data.vertices) * 3)
-            obj.data.vertices.foreach_get("co", coords)
-            sk.data.foreach_set("co", coords)
-            sk.value = 0.0
-            sk.keyframe_insert(data_path="value", frame=frame_idx - 1)
-            sk.value = 1.0
-            sk.keyframe_insert(data_path="value", frame=frame_idx)
-            sk.value = 0.0
-            sk.keyframe_insert(data_path="value", frame=frame_idx + 1)
-            mesh_data = obj.data
-            bpy.data.objects.remove(obj, do_unlink=True)
-            bpy.data.meshes.remove(mesh_data, do_unlink=True)
-        else:
-            use_shape_keys = False
-            obj.name = f"Person_{pdir.name}_f{frame_idx:05d}"
-            for c in list(obj.users_collection):
-                c.objects.unlink(obj)
-            coll.objects.link(obj)
-            obj.hide_viewport = True
-            obj.hide_render = True
-            obj.keyframe_insert(data_path="hide_viewport", frame=max(1, frame_idx - 1))
-            obj.keyframe_insert(data_path="hide_render", frame=max(1, frame_idx - 1))
-            obj.hide_viewport = False
-            obj.hide_render = False
-            obj.keyframe_insert(data_path="hide_viewport", frame=frame_idx)
-            obj.keyframe_insert(data_path="hide_render", frame=frame_idx)
-            obj.hide_viewport = True
-            obj.hide_render = True
-            obj.keyframe_insert(data_path="hide_viewport", frame=frame_idx + 1)
-            obj.keyframe_insert(data_path="hide_render", frame=frame_idx + 1)
-
-scene.frame_start = 1
-scene.frame_end = max_frame
-out_blend.parent.mkdir(parents=True, exist_ok=True)
-bpy.ops.wm.save_as_mainfile(filepath=str(out_blend))
-print(f"Saved Blender 4D mesh sequence ({max_frame} frames, {len(person_dirs)} person(s)): {out_blend}")
-"""
+def _atomic_write_json(path: Path, data: dict[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f".{path.name}.tmp")
+    tmp.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+    os.replace(tmp, path)
 
 
 def export_meshes_to_blend(
@@ -236,10 +148,14 @@ def export_meshes_to_blend(
     if not mesh_root.is_dir():
         raise FileNotFoundError(f"SAM-Body4D mesh directory not found: {mesh_root}")
 
-    script_path = out_blend.parent / ".sambody4d_blender_import.py"
+    script_path = Path(root) / "mocap" / "sambody4d_blender.py"
+    if not script_path.is_file():
+        script_path = Path(__file__).resolve().with_name("sambody4d_blender.py")
+    if not script_path.is_file():
+        raise FileNotFoundError(f"Blender import module not found: {script_path}")
+
     payload_path = out_blend.parent / ".sambody4d_blender_payload.json"
     out_blend.parent.mkdir(parents=True, exist_ok=True)
-    script_path.write_text(_BLENDER_IMPORT_SCRIPT, encoding="utf-8")
     payload_path.write_text(
         json.dumps({"mesh_root": str(mesh_root), "out_blend": str(out_blend), "fps": fps}, indent=2),
         encoding="utf-8",
@@ -256,102 +172,59 @@ def export_meshes_to_blend(
                 f"Headless Blender export failed (exit {proc.returncode}):\n{proc.stderr[-800:] or proc.stdout[-800:]}"
             )
     finally:
-        script_path.unlink(missing_ok=True)
         payload_path.unlink(missing_ok=True)
     return out_blend
 
 
-_RUNNER_SCRIPT = r"""
-import argparse
-import json
-import os
-import sys
-from pathlib import Path
+def _scan_mesh_folders(mesh_root: Path) -> dict[int, dict[str, Any]]:
+    stats: dict[int, dict[str, Any]] = {}
+    if not mesh_root.is_dir():
+        return stats
+    for pdir in sorted([p for p in mesh_root.iterdir() if p.is_dir()], key=lambda p: p.name):
+        ply_files = sorted(pdir.glob("*.ply"))
+        if not ply_files:
+            continue
+        header = read_ply_header(ply_files[0])
+        try:
+            folder_id = int(pdir.name)
+        except ValueError:
+            continue
+        stats[folder_id] = {
+            "ply_count": len(ply_files),
+            "vertex_count": header["vertex_count"],
+            "face_count": header["face_count"],
+            "format": header["format"],
+        }
+    return stats
 
-ap = argparse.ArgumentParser()
-ap.add_argument("--engine", required=True)
-ap.add_argument("--config", required=True)
-ap.add_argument("--video", required=True)
-ap.add_argument("--output-dir", required=True)
-args = ap.parse_args()
 
-engine = Path(args.engine).resolve()
-for _p in (str(engine), str(engine / "models" / "sam_3d_body"), str(engine / "models" / "diffusion_vas")):
-    if _p not in sys.path:
-        sys.path.append(_p)
-os.chdir(str(engine))
-
-import cv2
-import numpy as np
-import torch
-from PIL import Image
-from scripts.offline_app import OfflineApp, read_frame_at
-
-predictor = OfflineApp(config_path=args.config)
-predictor.OUTPUT_DIR = str(Path(args.output_dir).resolve())
-os.makedirs(predictor.OUTPUT_DIR, exist_ok=True)
-
-video_path = str(Path(args.video).resolve())
-cap = cv2.VideoCapture(video_path)
-fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
-width = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
-height = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
-total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
-cap.release()
-if width <= 0 or height <= 0:
-    raise RuntimeError(f"Failed to read video dimensions from {video_path}")
-
-predictor.RUNTIME["video_fps"] = fps
-starting_frame_idx = 0
-outputs = []
-for f_idx in range(max(1, total_frames)):
-    frame_img = read_frame_at(video_path, f_idx)
-    if frame_img is None:
-        break
-    outputs = predictor.sam3_3d_body_model.process_one_image(np.array(frame_img), bbox_thr=0.6)
-    if len(outputs) > 0:
-        starting_frame_idx = f_idx
-        break
-
-if not outputs:
-    raise RuntimeError(f"No humans detected in {video_path} (bbox_thr=0.6).")
-
-inference_state = predictor.predictor.init_state(video_path=video_path)
-predictor.predictor.clear_all_points_in_video(inference_state)
-predictor.RUNTIME["inference_state"] = inference_state
-predictor.RUNTIME["out_obj_ids"] = []
-
-for obj_id, output in enumerate(outputs):
-    xmin, ymin, xmax, ymax = output["bbox"]
-    rel_box = np.array([[xmin / width, ymin / height, xmax / width, ymax / height]], dtype=np.float32)
-    _, predictor.RUNTIME["out_obj_ids"], _, _ = predictor.predictor.add_new_points_or_box(
-        inference_state=predictor.RUNTIME["inference_state"],
-        frame_idx=starting_frame_idx,
-        obj_id=obj_id + 1,
-        box=rel_box,
+def _run_runner(cmd: list[str], *, env: dict[str, str], cwd: Path) -> dict[str, Any]:
+    proc = subprocess.Popen(
+        cmd,
+        env=env,
+        cwd=str(cwd),
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        bufsize=1,
     )
-
-predictor.on_mask_generation(start_frame_idx=0)
-# Prune leading frames with empty masks so frame 0 of 4D generation never has a
-# zero-area bbox that would poison mhr_shape_scale_dict with NaNs.
-_img_dir = Path(predictor.OUTPUT_DIR) / "images"
-_msk_dir = Path(predictor.OUTPUT_DIR) / "masks"
-for _msk_path in sorted(_msk_dir.glob("*.png")):
-    if np.array(Image.open(_msk_path).convert("P")).max() == 0:
-        _msk_path.unlink(missing_ok=True)
-        (_img_dir / f"{_msk_path.stem}.jpg").unlink(missing_ok=True)
-    else:
-        break
-with torch.autocast("cuda", enabled=False):
-    predictor.on_4d_generation()
-
-print(json.dumps({
-    "output_dir": predictor.OUTPUT_DIR,
-    "detected_people": len(outputs),
-    "starting_frame_idx": starting_frame_idx,
-    "fps": fps,
-}))
-"""
+    last_json_line: str | None = None
+    assert proc.stdout is not None
+    try:
+        for line in proc.stdout:
+            sys.stdout.write(line)
+            sys.stdout.flush()
+            stripped = line.strip()
+            if stripped.startswith("{") and stripped.endswith("}"):
+                last_json_line = stripped
+    finally:
+        proc.stdout.close()
+    returncode = proc.wait()
+    if returncode != 0:
+        raise RuntimeError(f"SAM-Body4D inference failed with exit code {returncode}.")
+    if not last_json_line:
+        raise RuntimeError("SAM-Body4D runner finished without emitting JSON summary.")
+    return json.loads(last_json_line)
 
 
 def run_sambody4d(
@@ -387,10 +260,17 @@ def run_sambody4d(
 
     if output_dir is None:
         stamp = time.strftime("%Y%m%d_%H%M%S")
-        out_dir = (Path(os.environ.get("RGB_MOCAP_DATA", str(root))).resolve() / "projects" / f"sambody4d_{video_path.stem}_{stamp}")
+        out_dir = (
+            Path(os.environ.get("RGB_MOCAP_DATA", str(root))).resolve()
+            / "projects"
+            / f"sambody4d_{video_path.stem}_{stamp}"
+        )
     else:
         out_dir = Path(output_dir).expanduser().resolve()
     out_dir.mkdir(parents=True, exist_ok=True)
+
+    manifest_path = out_dir / "manifest.json"
+    manifest_path.unlink(missing_ok=True)
 
     run_video = video_path
     if start > 0.0 or end is not None:
@@ -405,9 +285,13 @@ def run_sambody4d(
         batch_size=batch_size,
         occlusion_recovery=occlusion_recovery,
     )
-    runner_file = out_dir / ".sambody4d_run.py"
-    runner_file.write_text(_RUNNER_SCRIPT, encoding="utf-8")
+    runner_file = Path(root) / "mocap" / "sambody4d_runner.py"
+    if not runner_file.is_file():
+        runner_file = Path(__file__).resolve().with_name("sambody4d_runner.py")
+    if not runner_file.is_file():
+        raise FileNotFoundError(f"SAM-Body4D runner module not found: {runner_file}")
 
+    params_dir = out_dir / "params"
     cmd = command(
         [
             runner_file,
@@ -419,19 +303,18 @@ def run_sambody4d(
             run_video,
             "--output-dir",
             out_dir,
+            "--params-dir",
+            params_dir,
         ],
         root=root,
     )
-    try:
-        proc = subprocess.run(cmd, env=_runtime_env(engine_path), cwd=str(engine_path))
-        if proc.returncode != 0:
-            raise RuntimeError(f"SAM-Body4D inference failed with exit code {proc.returncode}.")
-    finally:
-        runner_file.unlink(missing_ok=True)
+    runner_info = _run_runner(cmd, env=_runtime_env(engine_path), cwd=engine_path)
 
     overlay_videos = sorted(str(p) for p in out_dir.glob("4d_*.mp4"))
     mesh_root = out_dir / "mesh_4d_individual"
+    focal_root = out_dir / "focal_4d_individual"
     mesh_files = sorted(str(p) for p in mesh_root.rglob("*.ply")) if mesh_root.is_dir() else []
+    folder_stats = _scan_mesh_folders(mesh_root)
     fps = _probe_fps(run_video)
 
     blend_out: Path | None = None
@@ -446,19 +329,67 @@ def run_sambody4d(
             root=root,
         )
 
+    people: list[dict[str, Any]] = []
+    for tr in runner_info.get("tracks", []):
+        mfolders = list(tr.get("mesh_folders", []))
+        ply_meta = next((folder_stats[f] for f in mfolders if f in folder_stats), None)
+        people.append(
+            {
+                "track_id": int(tr["track_id"]),
+                "params_file": f"params/{tr['file']}",
+                "rows": int(tr["rows"]),
+                "first_frame": int(tr["first_frame"]),
+                "last_frame": int(tr["last_frame"]),
+                "mesh_folders": mfolders,
+                "vertex_count": ply_meta["vertex_count"] if ply_meta else None,
+                "face_count": ply_meta["face_count"] if ply_meta else None,
+            }
+        )
+
+    elapsed = round(time.monotonic() - started, 2)
+    eng_state = engine_state(engine_path, root=root)
+    manifest = build_manifest(
+        status="complete",
+        created_utc=datetime.now(timezone.utc).isoformat(),
+        video=str(video_path),
+        run_video=str(run_video),
+        trim={"start": float(start), "end": float(end) if end is not None else None},
+        fps=float(fps),
+        batch_size=int(batch_size),
+        occlusion_recovery=bool(occlusion_recovery),
+        engine=eng_state,
+        adapter_version=ADAPTER_VERSION,
+        people=people,
+        files={
+            "overlay_videos": overlay_videos,
+            "mesh_root": str(mesh_root),
+            "focal_root": str(focal_root),
+            "params_root": str(params_dir),
+            "mesh_count": len(mesh_files),
+            "mesh_folders": {str(k): v for k, v in folder_stats.items()},
+            "blend_path": str(blend_out) if blend_out else None,
+        },
+        elapsed_sec=elapsed,
+    )
+    _atomic_write_json(manifest_path, manifest)
+
     summary = {
         "ok": True,
         "video": str(video_path),
         "run_video": str(run_video),
         "output_dir": str(out_dir),
+        "manifest": str(manifest_path),
         "ckpt_root": str(resolved_ckpt),
         "batch_size": int(batch_size),
         "occlusion_recovery": bool(occlusion_recovery),
         "overlay_videos": overlay_videos,
         "mesh_root": str(mesh_root),
         "mesh_count": len(mesh_files),
+        "params_root": str(params_dir),
+        "tracks": people,
+        "engine": eng_state,
         "blend_path": str(blend_out) if blend_out else None,
-        "elapsed_sec": round(time.monotonic() - started, 2),
+        "elapsed_sec": elapsed,
     }
-    (out_dir / "sambody4d_summary.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
+    _atomic_write_json(out_dir / "sambody4d_summary.json", summary)
     return summary
