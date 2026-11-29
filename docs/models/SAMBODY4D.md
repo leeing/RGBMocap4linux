@@ -95,6 +95,37 @@ Note the distinction between `mesh_4d_individual/<person_id>/` and `track_id`: u
 
 Each `params/track_<id>.npz` stores `frame_index`, `mesh_folder`, and float32 arrays (no pickle): `bbox`, `focal_length`, `pred_keypoints_3d`, `pred_keypoints_2d`, `pred_cam_t`, `pred_pose_raw`, `global_rot`, `body_pose_params`, `hand_pose_params`, `scale_params`, `shape_params`, `expr_params`, `pred_joint_coords` (127 MHR joints), `pred_global_rots`, `mhr_model_params`.
 
+## SMPL / BVH / FBX Export (`mhr2smpl`)
+
+Convert SAM-Body4D MHR meshes into standard 22-joint **SMPL** `.npz`, **BVH**, and binary **FBX** skeletal animations using the lightweight feedforward `MinimalMultiViewNet` from [yangtiming/Fast-SAM-3D-Body](https://github.com/yangtiming/Fast-SAM-3D-Body) (MIT License) and the barycentric MHR→SMPL mapping from [facebookresearch/MHR](https://github.com/facebookresearch/MHR) (Apache-2.0 License).
+
+### Assets & prerequisites
+- Public converter weights (~10 MB total) are fetched automatically on demand or ahead of time via:
+  ```bash
+  ./setup_sambody4d.sh --mhr2smpl-only
+  ```
+  Stored under `$RGB_MOCAP_DATA/models/sambody4d/mhr2smpl/`.
+- Requires `SMPL_NEUTRAL.pkl` registered at `$RGB_MOCAP_DATA/models/body_models/smpl/SMPL_NEUTRAL.pkl` (same file used by PromptHMR; import via `./rgbmocap-cli.sh models import smpl /path/to/SMPL_NEUTRAL.pkl`).
+
+### Usage
+
+Post-process an existing SAM-Body4D output directory (takes seconds; no inference re-run):
+```bash
+./rgbmocap-cli.sh sambody4d \
+  --from-dir /path/to/sambody4d_output \
+  --export-smpl --export-bvh --export-fbx
+```
+Pass `--export-dir <dir>` to customize the output location (defaults to `<output_dir>/smpl_export/`) and `--track <id>` (repeatable) to filter specific tracks.
+
+You can also pass `--export-smpl` / `--export-bvh` / `--export-fbx` alongside `--video` to run inference and export in one step.
+
+### Output files & limits
+- `track_<id>_smpl.npz` (no pickle): dense `first_frame..last_frame` timeline with `frame_index`, `observed` (tracking gaps use last-observation hold), `global_orient [T,3]`, `body_pose [T,63]`, `betas [10]` (median shape), `betas_per_frame [T,10]`, `transl [T,3]` (Y-up meters, centroid-aligned to the MHR mesh), `rest_joints [22,3]`, `joints_3d [T,22,3]`, `fps`, `pve_mm`.
+- `track_<id>.bvh`: 22-joint Y-up BVH (cm).
+- `track_<id>.fbx`: 22-joint binary FBX 7.4 (`UnitScaleFactor=100`).
+- `smpl_export_manifest.json`: export metadata and per-track PVE (mm).
+- **Known limits**: outputs **22 body joints only** (no finger or facial animation); uses SAM-Body4D's camera coordinate frame (best suited for static cameras).
+
 ## Upstream pinning & tracking
 
 `third_party/sam-body4d/` is pinned to `UPSTREAM_COMMIT` in `mocap/sambody4d_runtime.py`. Setup keeps the upstream checkout clean (external configs are written to `.setup/sambody4d/gradio-body4d.yaml` and per-run `body4d_run.yaml`).
