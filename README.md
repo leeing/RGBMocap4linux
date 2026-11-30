@@ -1,303 +1,136 @@
-# RGB MoCap
+# RGBMocap4linux
 
-![RGB MoCap workspace showing video tracking and a 3D motion preview](docs/images/rgbmocap-workspace.png)
+![RGB MoCap workspace](docs/images/rgbmocap-workspace.png)
 
-A native Windows app that turns video into editable human animation. Review and
-export motion with AI processing running locally.
+**RGBMocap4linux** 是开源本地 AI 视频动作捕捉工具 **[toyxyz/toyxyz_RGBMocap](https://github.com/toyxyz/toyxyz_RGBMocap)** 的长期维护 Linux / 云端扩展分支（默认维护分支：`linux-port`）。
 
-## Sample videos
+> **关于原项目核心能力**：上游 [toyxyz/toyxyz_RGBMocap](https://github.com/toyxyz/toyxyz_RGBMocap) 原生面向 Windows，提供基于单目/多视角 RGB 视频的本地 3D 人体动作捕捉与编辑能力（支持 ExMR、FlowHMR、GVHMR、MAMMA、PromptHMR、GEM-X、ViDiHand2、SAM 3.1 选人追踪、物理地面/身体接触修正、角色重定向及 FBX/BVH/Blender/VMD/Unreal 导出）。如需了解原项目完整功能、演示视频与参数说明，请直接查阅**[上游仓库](https://github.com/toyxyz/toyxyz_RGBMocap)**及本地 [用户指南](docs/USER_GUIDE.md) / [模型指南](docs/models/README.md)。
 
-### Motion capture
+本仓库在 100% 保留上游推理精度、隔离运行时与模型收据校验机制的前提下，重点构建了 **Linux / WSL2 原生支持、远程桌面与无头服务器自动化、Google Colab 单包缓存部署、SAM-Body4D 4D 重建集成、AI Agent 自然语言运维能力** 以及可持续同步上游的分支管理体系。
 
-https://github.com/user-attachments/assets/b948dd8c-43b9-493a-9d7f-2fae0317695e
+---
 
-[Download original sample](docs/samples/motion-capture.mp4)
+## 本项目核心新增与增强特性
 
-### ViDiHand2 first-person motion capture
+### 1. 原生 Linux / WSL2 全栈支持与按算法精简安装
+- **完整跨平台移植**：补齐 POSIX 进程锁（`fcntl`）、路径/解释器解析（`mocap/platform_paths.py`）、`psutil` Linux 内存/句柄统计、无头 `PYOPENGL_PLATFORM=egl`、`opencv-python` 与 PySide6 Qt5/Qt6 插件路径隔离、进程组取消及 WSL2 `/usr/lib/wsl/lib` GPU 自动探测（详见 [docs/LINUX_PORT.md](docs/LINUX_PORT.md)）。
+- **一键确定性安装（`./install_linux.sh`）**：基于 `uv` 自动构建精确锁定的多 Python 隔离运行时（CPython `3.10.22` + `3.12.10`，CUDA 12.8）、CMake 编译原生 C++17 接触修正求解器 `_motion_correction*.so`，并按需部署无头 Blender 4.5 LTS。
+- **按算法按需安装（`--algo`）**：支持指定只安装所需算法环境，跳过不需要的运行时与 Blender（例如只跑 FlowHMR 跳过 7.2 GiB 的 `runtime_exmr` 与 `gui`/`hand`/`htd`）：
+  ```bash
+  # 仅安装 FlowHMR（跳过 ExMR/GVHMR/GUI/Blender）
+  ./install_linux.sh --algo flow --skip-blender
 
-https://github.com/user-attachments/assets/df3928a9-fed5-4a81-9100-e1e31747a1a5
+  # 按需安装多个算法或完整 6 套核心环境
+  ./install_linux.sh --algo exmr,flow
+  ./install_linux.sh --algo all
+  ```
+- **可选扩展运行时 Linux 安装脚本**：提供 `./setup_sam31.sh`、`./setup_gemx.sh`、`./setup_prompthmr.sh`、`./setup_mamma.sh`。
 
-[Download original sample](docs/samples/vidihand2-first-person.mp4)
+### 2. 无头服务器 CLI 与批处理自动化（`./rgbmocap-cli.sh`）
+- 无需 X11 / Wayland / OpenGL 显示服务，可直接在 SSH 终端、Docker 容器、Slurm 节点与云端 GPU 上运行：
+  - `doctor`：全链路硬件/CUDA/FFmpeg/Blender/C++ 求解器/多运行时与权重就绪体检（支持 `--json`）；
+  - `models list / download / import`：公开权重下载与受限权重（SMPL-X / MANO / SMPL+H / SAM 3D Body / VGGT-Omega）原子校验导入，支持 `--in-place` 原地注册零拷贝；
+  - `run`：端到端视频动作捕捉、接触修正与 FBX / BVH / 便携式 Blender `.blend` 导出；
+  - `sambody4d`：SAM-Body4D 4D 重建、状态检查、端到端自检与 SMPL/BVH/FBX 导出。
+- 同时完全兼容上游全功能 CLI（`./runtime/bin/python -I -X utf8 cli_boot.py`，详见 [docs/CLI.md](docs/CLI.md)），支持 SAM 3.1 文本/点选追踪、UE5 Mannequin（Manny/Quinn）FBX、VRM/PMX/VMD 重定向与 `batch` 队列。
 
-### Character retargeting
+### 3. VNC / noVNC 远程桌面集成与远程管理（`./rgbmocap-vnc.sh`）
+- 专为远程操控无头 Linux / WSL2 GPU 服务器打造，内置 **TigerVNC + Openbox + noVNC** 一键生命周期管理（`start` / `stop` / `restart` / `status` / `passwd`）。
+- **macOS 原生屏幕共享（`Screen Sharing.app` / `⌘ + K`）开箱即用**：显式启用 `VncAuth`（24-bit `rgb888`、规避 macOS 探测连接触发黑名单问题），同时暴露浏览器免客户端 **noVNC**（`:6080`）。
+- **默认安全监听**：默认仅绑定 `127.0.0.1:5901 / 6080`（推荐 SSH 端口转发），支持 `--listen-all` 供局域网 / Tailscale 直连；自动配置 OpenGL >= 4.3 Core Profile（WSL2 走 D3D12 硬件加速，无头服务器回退 Mesa `llvmpipe`）、剪贴板同步与中文字体。
 
-https://github.com/user-attachments/assets/1759f1bf-a0d0-409f-84d8-dde9409cfe6f
+### 4. Google Colab 一键部署与「零小文件」Google Drive 同步
+- 面向临时 GPU 实例（推荐 Colab **L4 24GB / A100**；T4 不支持原生 BF16，无法运行 SAM 3.1），实现 **代码（GitHub） / 缓存与权重（Google Drive） / 运行盘（Colab SSD）** 三层解耦：
+  - **`colab_deploy.sh`**：单条命令按算法拉取最新源码 → 命中 Drive 缓存或按需构建并回存 → 按需同步权重到本地 SSD。
+  - **`tools/colab_sync.py`（「零小文件」设计）**：
+    - **运行时缓存**：每个模块打包为 **1 个**带依赖锁哈希的 `.tar.zst`（如 `rt_shared_<hash8>.tar.zst`、`rt_flow_<hash8>.tar.zst`）。源码更新只要依赖未变即秒级命中缓存、**免重装免编译**；解压后自动修复 `uv` Python 软链接与 `pyvenv.cfg`。
+    - **权重同步**：按非重叠分组打成**单个无压缩 PAX `.tar`**（`weights_common.tar`、`weights_sam3d_body.tar`、`weights_flow.tar` 等），流式高速解压并完整保留纳秒级 `mtime_ns` 与 `.receipt.json`（缺失收据时自动原地注册修复）。
+    - **产物回写**：`sync-output` 将导出文件回传 Drive，目录自动打包为单个 `.tar`，杜绝 Drive 堆积散装小文件。
 
-[Download original sample](docs/samples/character-retargeting.mp4)
+### 5. SAM-Body4D 独立集成（4D 人体网格重建 + MHR→SMPL/BVH/FBX 导出）
+- 集成 [gaomingqi/sam-body4d](https://github.com/gaomingqi/sam-body4d)（SAM 3 + MoGe-2 + SAM 3D Body + 可选 Diffusion-VAS/Depth-Anything V2 遮挡补全），默认参数针对 24 GB 显存调优（`--batch-size 16`）。
+- **完全独立运行时（`runtime_sambody4d/`）**：通过 `./setup_sambody4d.sh` 单独部署，**不依赖且不干扰**核心 6 套运行时。
+- **结构化输出与骨骼导出**：产出版本化 `manifest.json`（v1）、无 pickle 的 MHR `params/track_<id>.npz`、无头 Blender `.blend` 网格序列，并内置 **`mhr2smpl` 转换管线**一键导出标准 **SMPL22 `.npz` / `.bvh` / 二进制 `.fbx`**。
+- **工程化工具链**：提供 `--selftest`（API 契约 + 短片段 GPU 自检）、`--engine-ref`（带自动回滚的上游引擎升级）以及独立 Gradio Web UI（`./rgbmocap-sambody4d-gradio.sh`）。详见 [docs/models/SAMBODY4D.md](docs/models/SAMBODY4D.md)。
 
-### Multi Cam MoCap
+### 6. AI Agent 自然语言运维支持（Workspace Skill + 规范护栏）
+- 内置标准工作区 Skill **[.agents/skills/rgbmocap-ops/SKILL.md](.agents/skills/rgbmocap-ops/SKILL.md)**（可被 Antigravity、Codex、Claude Code、Cursor 等主流 Agent 自动发现）。
+- 在本项目目录中可直接用自然语言指挥 Agent 完成：按算法部署、打包/同步 Drive 缓存与权重、硬件/模型体检，以及命令行动作捕捉、接触修正、角色重定向与多格式导出。
+- 根目录 [AGENTS.md](AGENTS.md) 明确声明数据保护红线与分支管理约束，防止 Agent 误删权重/工程或污染 `main` 分支。
 
-https://github.com/user-attachments/assets/4c0b290b-4a65-4287-8d22-c63c96b3d080
+### 7. 长期 Fork 分支治理与上游自动同步
+- **`main`**：`upstream/main` 的纯净镜像，仅通过 Fast-forward 同步；配置 [.github/workflows/sync-upstream-main.yml](.github/workflows/sync-upstream-main.yml) **每日定时自动同步**上游更新。
+- **`linux-port`**：默认主维护分支，通过 `./scripts/sync-upstream.sh`（支持 `--dry-run`、脏工作区拦截、冲突安全停机、合并后不自动推送）以 Merge 方式吸收 `main` 更新，不重写历史。详见 [docs/git-workflow.md](docs/git-workflow.md)。
 
-[Download original sample](docs/samples/multi-cam-mocap.mp4)
+---
 
-### Streaming to Blender
+## 快速开始
 
-https://github.com/user-attachments/assets/cc0e79bb-ecce-4752-ae14-3b6cea30c810
+### A. Linux / WSL2 本地部署与无头运行
+```bash
+git clone -b linux-port https://github.com/leeing/RGBMocap4linux.git
+cd RGBMocap4linux
 
-[Download original sample](docs/samples/streaming-to-blender.mp4)
+# 按需安装（例如仅装 FlowHMR；完整安装直接运行 ./install_linux.sh）
+./install_linux.sh --algo flow --skip-blender
 
-### Unreal Engine MetaHuman live streaming
+# 体检与查看模型清单
+./rgbmocap-cli.sh doctor
+./rgbmocap-cli.sh models list --group flow
 
-https://github.com/user-attachments/assets/3353f5ca-6393-40af-822f-210a77f51003
-
-## Install and run
-
-The steps below cover Windows. For the experimental x86-64 Linux AppImage and
-source installation, follow the [Linux support branch guide](https://github.com/toyxyz/toyxyz_RGBMocap/blob/linux_support/docs/LINUX.md).
-The AppImage was tested on WSL 2. For experimental Apple Silicon setup and
-its supported workflows, follow the [macOS support branch guide](https://github.com/toyxyz/toyxyz_RGBMocap/blob/macos_support/docs/MACOS.md).
-
-> [!IMPORTANT]
-> On Windows 11, Smart App Control in **On** mode may block the unsigned private
-> Python runtime used by RGB MoCap. This can stop installation or launch.
-> See [Smart App Control troubleshooting](docs/USER_GUIDE.md#smart-app-control-on-windows-11).
-
-1. Install [Git for Windows](https://git-scm.com/download/win). Choose the setup
-   option that makes Git available to Command Prompt and third-party programs.
-   Open a new **Command Prompt** and confirm `git --version` works. Clone into
-   a short, writable folder such as `C:\RGBMoCap`.
-
-   ```cmd
-   git clone https://github.com/toyxyz/toyxyz_RGBMocap.git C:\RGBMoCap
-   cd /d C:\RGBMoCap
-   ```
-
-2. Prepare the runtimes for ExMR, FlowHMR and GVHMR with their supported add-ons,
-   Blender, FFmpeg and native motion correction. AI weights and registered body
-   files are downloaded separately in Model Manager:
-
-   ```cmd
-   install.cmd
-   ```
-
-3. Start the app:
-
-   ```cmd
-   RGBMoCap.cmd
-   ```
-
-   Keep the console open while the app runs. Prepare the AI model files separately
-   using **Model Manager**; some require account registration and manual download.
-
-If setup fails with `WinError 3` or `WinError 206` and the error shows a long
-path, see [Windows path length troubleshooting](docs/USER_GUIDE.md#windows-path-length-during-installation).
-
-To update, close the app and run `update.cmd` from the same folder. See the
-[installation guide](docs/USER_GUIDE.md#install) for disk space, prerequisites
-and recovery. If you used PEAR in RGB MoCap, see
-[real-time tracking and existing installations](docs/USER_GUIDE.md#real-time-tracking).
-
-Updates reuse recently verified, unchanged runtimes. If MAMMA camera-alignment
-support preparation fails after the base installation succeeds, the base app
-remains usable. Rerun `install.cmd` to retry the unavailable support. See
-[verification and repair](docs/USER_GUIDE.md#installation-verification-and-repair).
-
-### Optional model runtimes
-
-`install.cmd` prepares ExMR, FlowHMR, GVHMR and camera alignment support
-for MAMMA. Install the following only if
-you use them, after the base installation:
-
-| Model | Separate setup command | Installation and usage |
-| --- | --- | --- |
-| MAMMA | `Setup_MAMMA.cmd` | [MAMMA guide](docs/MAMMA.md) |
-| PromptHMR | `Setup_PromptHMR.cmd` | [PromptHMR guide](docs/models/PROMPTHMR.md) |
-| FastCam for PromptHMR (optional) | `Setup_FastCam.cmd` or the option in PromptHMR setup | [FastCam setup and sample](docs/models/PROMPTHMR.md#optional-fastcam-world-correction) |
-| GEM-X | `Setup_GEMX.cmd` | [GEM-X guide](docs/models/GEMX.md) |
-| ViDiHand2 (experimental) | `Setup_ViDiHand2.cmd` (requires Git, reuses FlowHMR) | [ViDiHand2 setup and troubleshooting](docs/FIRST_PERSON_ARMS.md#local-runtime-setup) |
-
-MAMMA and PromptHMR require **Visual Studio 2022 C++ Build Tools**, the Windows SDK and
-**CUDA Toolkit 12.8** for local native builds. Close the app and review the
-provider terms before setup. Then reopen it and prepare the selected model's
-files in **Model Manager**. Their optional runtimes do not require each other;
-`install.cmd` and `update.cmd` do not install them.
-
-GEM-X uses the existing ExMR Python base with its own pinned inference packages.
-Run its separate setup after `install.cmd`, then prepare its public files in
-**Model Manager**. It does not require the C++ build tools or CUDA Toolkit.
-
-For optional text-prompt and click-guided **Find person** tracking on Windows,
-run `Setup_SAM31.cmd` after the base setup. Then choose **SAM 3.1** next to
-**Find person** and use **Auto Download** on its 1.75 GB checkpoint row in
-**Model Manager**. SAM 3.1 uses more VRAM than **Default** tracking.
-**Resource Mode > Automatic** can offload tracking state and masks to system
-RAM when VRAM is tight and retry once after CUDA runs out of memory.
-See the [SAM 3.1 tracker guide](docs/models/SAM31.md#vram-use).
-
-**Track Face** adds CPU face tracking for saved video. The 3D viewport shows
-facial landmarks on SMPL-X, SMPL-H and SOMA surfaces. **Export Face** saves
-ARKit-style coefficients alongside the chosen motion as TXT or Unreal Live Link Face CSV.
-Face preview landmarks and Unreal-streamed expression coefficients use One Euro smoothing automatically. **Set Neutral** beside Track Face calibrates the selected person from the current frame, with saved per-person baselines and Reset. Saved face coefficients can also accompany Unreal Live Link body streaming; enable **Face** in the separately installed RGB MoCap Connect plugin. See [Face capture](docs/USER_GUIDE.md#face-capture) and [face streaming](docs/UNREAL_LIVE_LINK.md#optional-metahuman-face-streaming).
-
-### Install with an AI agent
-
-After cloning, open this repository folder in a local coding agent such as Codex.
-The [agent guide](docs/AGENT_GUIDE.md) covers setup, models, capture, retargeting,
-projects and resources. For example, ask:
-
-```text
-Help me install and run RGB MoCap on this Windows PC.
-Read AGENTS.md and docs/AGENT_GUIDE.md first. Check the GPU and free disk space,
-run install.cmd, and launch RGBMoCap.cmd. Help me prepare the ExMR model files.
-Preserve existing models, projects and settings, and keep the pinned runtimes.
-Tell me when I need to sign in, accept provider terms or download a file manually.
+# 端到端无头动作捕捉 + 地面接触修正 + 导出 FBX & BVH
+./rgbmocap-cli.sh run \
+  --video /path/to/dance.mp4 --start 0.0 --end 8.0 \
+  --model flowhmr --moving-camera --correct-contacts \
+  --export-fbx ./out/dance.fbx --export-bvh ./out/dance.bvh
 ```
 
-For multi-camera capture, add:
+### B. Google Colab 按算法一键部署（零小文件缓存）
+```bash
+# 1) 首次在已有权重的机器上打包单文件权重到 Drive：
+python3 tools/colab_sync.py pack-weights --algo flow --drive-root /content/drive/MyDrive/RGBMocap
 
-```text
-Also enable MAMMA. Follow docs/MAMMA_AGENT_SETUP.md to check the C++/CUDA tools,
-run Setup_MAMMA.cmd after the required license review, and verify the native CUDA
-modules. Help me prepare its models without changing the other model runtimes.
+# 2) 在 Colab VM 上一键只部署 FlowHMR（自动命中缓存并同步权重到本地 SSD）：
+bash colab_deploy.sh \
+  --repo https://github.com/leeing/RGBMocap4linux.git \
+  --algo flow \
+  --drive-root /content/drive/MyDrive/RGBMocap \
+  --data-root /content/mocap_data
+
+# 3) 导出产物回写 Drive（文件夹自动打成单个 .tar）：
+python3 tools/colab_sync.py sync-output /content/out/dance.fbx --drive-root /content/drive/MyDrive/RGBMocap
 ```
 
-For PromptHMR instead, add:
+### C. SAM-Body4D 独立部署与导出
+```bash
+./setup_sambody4d.sh --skip-occlusion-ckpts
+./rgbmocap-cli.sh sambody4d \
+  --video /path/to/clip.mp4 --start 0.0 --end 5.0 \
+  --batch-size 16 --export-smpl --export-bvh --export-fbx
 
-```text
-Also enable PromptHMR. Follow docs/models/PROMPTHMR.md and docs/AGENT_GUIDE.md.
-Check the C++/CUDA tools, run Setup_PromptHMR.cmd after the required license
-review, verify its CUDA checks, and help prepare the exact Model Manager files.
-Keep other runtimes and existing projects unchanged.
+# 或启动 Gradio 交互界面（默认 127.0.0.1:7860）
+./rgbmocap-sambody4d-gradio.sh
 ```
 
-MAMMA's [agent setup guide](docs/MAMMA_AGENT_SETUP.md) and the
-[PromptHMR guide](docs/models/PROMPTHMR.md) include build checks and recovery.
-Provider login and license acceptance remain your responsibility;
-do not put passwords or account tokens in the agent chat.
+### D. 远程桌面 VNC / noVNC
+```bash
+./rgbmocap-vnc.sh start          # 默认绑定 127.0.0.1:5901 (VNC) / 6080 (noVNC)
+./rgbmocap-vnc.sh status         # 查看 OpenGL 渲染器与连接地址
+```
 
-For scripted reconstruction, export and streaming, see the [command-line guide](docs/CLI.md).
+---
 
-## Features
+## 文档索引
 
-- Optionally use RIFE frame interpolation for videos below 30 fps before offline
-  reconstruction. The standard converter is the default. [RIFE setup and usage](docs/USER_GUIDE.md#rife-frame-interpolation)
+- **Linux 移植架构、安装、VNC 与无头 CLI**：[docs/LINUX_PORT.md](docs/LINUX_PORT.md)
+- **SAM-Body4D 安装、输出契约、自检与 SMPL/BVH/FBX 导出**：[docs/models/SAMBODY4D.md](docs/models/SAMBODY4D.md)
+- **Fork 分支管理、每日同步 Actions 与冲突恢复**：[docs/git-workflow.md](docs/git-workflow.md)
+- **AI Agent 运维 Skill**：[.agents/skills/rgbmocap-ops/SKILL.md](.agents/skills/rgbmocap-ops/SKILL.md) & [AGENTS.md](AGENTS.md)
+- **上游文档**：[用户指南](docs/USER_GUIDE.md) · [命令行指南](docs/CLI.md) · [模型指南](docs/models/README.md) · [性能与显存实测](docs/PERFORMANCE.md) · [第三方声明](THIRD_PARTY_NOTICES.md)
 
-- Manage model files across workflows in one window. See which workflows share each file, filter to dedicated models, and remove installed files after reviewing the affected workflows. [Model Manager guide](docs/USER_GUIDE.md#prepare-models)
-- Reconstruct one or several people and preview the body mesh and animation bones.
-- Edit foot, hand and body contact timing in the timeline. Body Contact adds 12 regions for flat-ground support and rolls. See the [Body Contact guide](docs/USER_GUIDE.md#body-contact).
-- Retarget motion to Mixamo FBX, VRM and PMX humanoid characters.
-- Export source animation as FBX or BVH (Generic/Blender or 3ds Max Biped), with FBX A/T reference poses, an optional leading reference frame, per-person origin placement and symmetrical rest pose; export characters as FBX with or without meshes,
-  or PMX character motion as VMD for MMD.
-- Export portable Blender projects with source animation, video and saved cameras; MAMMA can include animated body meshes and every camera.
-- Export animation for the stock UE5 Manny or Quinn skeleton. Include the bundled skinned mesh when the Unreal project has no mannequin assets. [UE5 mannequin FBX guide](docs/USER_GUIDE.md#ue5-mannequin-fbx)
-- Export the current take, all takes for checked people, or individual takes. The export dialog shows what to do for each unavailable take. [Export guide](docs/USER_GUIDE.md#fbx-and-blender)
-- Stream selected people's bones to Blender during playback or scrubbing, then bake their full recorded motion into Blender Actions. [Download the Blender add-on ZIP](blender_addon/rgbmocap_bone_stream.zip?raw=1) · [Installation and controls](docs/USER_GUIDE.md#stream-bones-to-blender)
-- Stream motion to UE5 Manny, Quinn or MetaHuman through Unreal Live Link. RGB MoCap Connect can bake a paused take straight to an Unreal Animation Sequence and save a synchronized expression sequence for a Face-enabled MetaHuman. [Prebuilt Windows bundles](docs/UNREAL_LIVE_LINK.md#prebuilt-downloads) · [Bake and Sequencer setup](docs/UNREAL_LIVE_LINK.md#bake-a-connected-take)
-- Preview and correct GEM-X's native SOMA motion, retarget to humanoid characters, and export the Native77 skeleton as FBX or BVH. The Blender bundle includes the evaluated surface and input video.
-- Save side-by-side input video and the current 3D viewport as MP4 with **File > Export Preview...** (offline models).
-- Inspect source-video/bone alignment in Camera Preview and display saved cameras in 3D, with optional background rotation refinement for FlowHMR/ExMR.
-- Capture hands and camera-driven head motion from first-person video with ViDiHand2. Preview MANO hands, optionally fit arms with IK, and export the first-person skeleton as FBX. [ViDiHand2 guide](docs/FIRST_PERSON_ARMS.md)
-- Save projects with separate results for each AI model.
-- Reduce FlowHMR memory use with query-batched attention and optional sparse hand sampling; optional HaMeR refines fingers. See [controls and trade-offs](docs/models/FLOWHMR.md#controls) and [measured time/memory comparisons](docs/PERFORMANCE.md#flowhmr-query-batches-and-four-frame-hands-2026-11-03).
-- Reduce camera-estimation VRAM with default-on **VGGT-Ω OPT** in FlowHMR and automatic MAMMA calibration. It also works in Low Memory mode. [Measured camera VRAM](docs/PERFORMANCE.md#vggt-camera-memory-with-opt)
-- For real-time webcam or video tracking, use [RGB MoCap Live](https://github.com/toyxyz/rgbmocap_live).
+---
 
-## How it works
+## 致谢与许可证
 
-1. Select an AI model and prepare its files in **Model Manager**, then use
-   **File > Open Video**. For MAMMA, select it before opening synchronized camera
-   videos; thumbnails switch the preview and one timeline trim applies to all views.
-2. For ExMR, FlowHMR or GVHMR, optionally use **Find person** to select people.
-   Choose **Default** or use [SAM 3.1](docs/models/SAM31.md#track-people) for
-   text prompts and click selection.
-   PromptHMR tracks people together during reconstruction.
-   MAMMA detects people during reconstruction; keep **VGGT-Omega + GeoCalib (Automatic)** and
-   enter an approximate **Reference Height (m)**, or import camera calibration.
-   Click **Reconstruct 3D**.
-3. Review the motion. For models with Motion Correction, edit contacts if needed
-   and click **Apply Correction**.
-4. Use **File > Export...** to choose a format supported by the source model, or
-   import a character, retarget the motion and export it.
-
-In Blender 5.0 or later, use the [Toyxyz Blender Retargeter](https://github.com/toyxyz/toyxyz-blender-retargeter)
-add-on to transfer exported RGB MoCap animation to another humanoid rig.
-
-## Supported AI models
-
-In our subjective tests, **PromptHMR** could improve relative placement and
-interactions between multiple people in a **single video**, but its overall
-motion quality was lower than **ExMR**. It does not support finger tracking.
-
-| Model / original project | Body representation | Fingers | Setup and use |
-| --- | --- | --- | --- |
-| [ExMR](https://github.com/twehrbein/ExMR) | SMPL-X | Included | [ExMR guide](docs/models/EXMR.md) |
-| [FlowHMR](https://github.com/flowhmr/flowhmr) | SMPL-H | Included | [FlowHMR guide](docs/models/FLOWHMR.md) |
-| [GVHMR](https://github.com/zju3dv/GVHMR) | SMPL-X | Optional HandFlow add-on | [GVHMR guide](docs/models/GVHMR.md) |
-| [MAMMA](https://mamma.is.tue.mpg.de/) · multi-view motion capture | SMPL-X | Included | [MAMMA guide](docs/MAMMA.md) |
-| [PromptHMR](https://github.com/yufu-wang/PromptHMR) | SMPL-X | Not generated | [PromptHMR guide](docs/models/PROMPTHMR.md) |
-| [GEM-X](https://github.com/NVlabs/GEM-X) · fast processing, relatively low motion quality in our tests | SOMA Native77 | Included | [GEM-X guide](docs/models/GEMX.md) |
-| [ViDiHand2](https://github.com/NTUYWANG103/ViDiHand) · first-person capture | Hands and camera-driven head, optional arms | Included | [ViDiHand2 guide](docs/FIRST_PERSON_ARMS.md) |
-
-Requires 64-bit Windows, a compatible NVIDIA GPU/driver and OpenGL 4.3.
-Model files are acquired separately; some require registration and license acceptance.
-
-**Installed models and runtimes:** approximately **77.8 GB (72.5 GiB)** for the
-six full-body workflows, including supported add-ons, Blender and FFmpeg, when the GEM-X CUDA files can be shared. Based on the measured inventory, excluding
-projects, caches or retained downloads; shared files are counted once.
-ViDiHand2 reuses the installed FlowHMR runtime. Its source and checkpoints
-are outside this inventory.
-
-| Configuration | Runtime | Models | Total |
-| --- | ---: | ---: | ---: |
-| ExMR + FlowHMR + GVHMR and supported add-ons | 12.35 GiB | 28.89 GiB | 41.23 GiB |
-| MAMMA additional files | 6.11 GiB | 3.53 GiB | 9.65 GiB |
-| PromptHMR additional files, Fixed Camera | 6.22 GiB | 6.13 GiB | 12.34 GiB |
-| GEM-X additional files, with CUDA sharing | 2.13 GiB | 7.11 GiB | 9.24 GiB |
-| **Six full-body workflows** | **26.81 GiB** | **45.66 GiB** | **72.46 GiB** |
-
-If GEM-X cannot share the verified CUDA DLLs, add about **2.95 GiB**.
-
-Optional PromptHMR moving-camera support adds approximately **18.6 MiB** of
-native modules and **1.55 GiB** of weights beyond these totals; see its model guide.
-
-**MAMMA, PromptHMR and GEM-X require separate runtime installation.** Run
-`Setup_MAMMA.cmd`, `Setup_PromptHMR.cmd` or `Setup_GEMX.cmd` after `install.cmd`, as described
-[above](#optional-model-runtimes). They are not installed by `install.cmd` or
-`update.cmd`; obtain weights separately in Model Manager.
-
-App source, C++/CUDA compiler tools, installation temporary files and saved work
-need additional space. These are measured sizes, not a setup free-space guarantee.
-See [storage and installation details](docs/USER_GUIDE.md#installed-size).
-
-[Cache and project cleanup: paths and deletion effects](docs/USER_GUIDE.md#storage-and-cleanup).
-
-## Resources and speed
-
-Start with **Resource Mode > Automatic**. It uses the fast supported path when
-memory permits and falls back to a supported Low Memory path when needed.
-Memory-saving methods depend on the model; **Low Memory** can trade slower
-loading/transfers and more system RAM for lower VRAM use. See each model's guide
-for implemented options and limits. **Resource Safety**, below Resource Mode,
-defaults on. Turn it off to bypass low-RAM stopping and the VRAM allocator limit;
-Automatic batching and actual allocation-error handling stay active. See the
-[Resource Safety details](docs/PERFORMANCE.md#resource-safety).
-
-Short paired tests reduced peak allocated VRAM from **5.68 to 3.87 GiB** for ExMR
-and **6.10 to 2.77 GiB** for FlowHMR. Separate short-clip tests of connected
-processing phases cut worker time by **44% for ExMR** and **24% for FlowHMR**,
-with unchanged measured peak VRAM. These are different tests, not full-job
-speed guarantees. See [resource modes, measured savings and acceleration](docs/PERFORMANCE.md)
-for conditions, per-model results, direct-video preprocessing and output differences.
-
-FlowHMR's **Adaptive Batching** selects 1–16 Fast SAM frames from available memory;
-Low Memory uses one. Warm feature tests took 16–23% less time at batch 16 than at
-batch 4, with peak allocated VRAM rising from 3.84 to 5.43 GiB. Whole-job gains can
-be smaller. Batch selection and OOM retry messages appear in Console and CMD.
-
-## Documentation
-
-- [User guide: installation, controls and settings](docs/USER_GUIDE.md)
-- [Model guides: files, defaults, options and limitations](docs/models/README.md)
-- [Research papers and citations](docs/CITATIONS.md)
-- [Recorded processing time, VRAM and RAM](docs/USER_GUIDE.md#recorded-processing-time-and-vram)
-- [Resource modes and measured optimizations](docs/PERFORMANCE.md)
-- [MAMMA: additional installation, model files and multi-video workflow](docs/MAMMA.md)
-- [PromptHMR: additional installation, model files and camera workflows](docs/models/PROMPTHMR.md)
-- [Development and builds](docs/BUILD.md)
-- [Agent operating and development guide](docs/AGENT_GUIDE.md)
-- [Source validation](docs/VALIDATION.md)
-- [Third-party notices and model terms](THIRD_PARTY_NOTICES.md)
-
-Original RGB MoCap code and documentation use the [MIT License](LICENSE).
-Third-party components and model files retain their own licenses.
+- 本项目基于 **[toyxyz/toyxyz_RGBMocap](https://github.com/toyxyz/toyxyz_RGBMocap)** 长期维护演进，SAM-Body4D 集成基于 **[gaomingqi/sam-body4d](https://github.com/gaomingqi/sam-body4d)**。
+- 原始 RGB MoCap 代码与文档遵循 [MIT License](LICENSE)；第三方组件、扩展模型及受限权重（SMPL-X / MANO / SMPL+H / Meta SAM 等）各自保留其原始许可协议，详见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
