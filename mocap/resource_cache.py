@@ -44,6 +44,13 @@ DEFAULT_VIDEO_PREPARATION = {
 }
 
 
+# Camera adjustment is opt-in. Adjusted artifacts validate their transform separately.
+CAMERA_ALIGNMENT_COMPAT = {
+    "3bc1645352b6210898ff91eba2ac2936f19dac7323ea8f8dde4f4f0d0c8ca8e7": "6fb33f433ece03ef19099a86d803a31a2b67ac23c70aa95a892906afc20e4d7a",  # flow_correction.py
+    "af842335ab58b275103d7ebc8d01bfe33a2c983b2f9c3a1731bb57a7f8942a8a": "7b25e1eb57ed810bdf995a918d7b7633e7e558c25f982ba273f7d64783105ec3",  # correction.py
+    "5eb2b7e0dd378767aab348bb318dfaf7a6ab198f1ef92ee63189e93c88d4d923": "feec558f7957911972a548ac104d45bee277ef91fe998486dc19d9c4f65df8d3",  # mesh_data.py
+}
+
 # Cross-platform plumbing (interpreter paths, process/link helpers, platform
 # suffixes) changes no inference inputs; Windows retains its exact behavior.
 # Complete-byte matching: any later numerical edit still invalidates caches.
@@ -69,6 +76,7 @@ def alias(digest):
     """Identity value of reviewed source bytes; any other digest is its own identity."""
     if digest in PLATFORM_ONLY:
         return PLATFORM_ONLY[digest]
+    digest = CAMERA_ALIGNMENT_COMPAT.get(digest, digest)
     digest = DEFAULT_VIDEO_PREPARATION.get(digest, digest)
     return DOWNLOAD_PROGRESS_ONLY.get(digest, LOGGING_ONLY.get(digest, POLICY_ONLY.get(digest, digest)))
 
