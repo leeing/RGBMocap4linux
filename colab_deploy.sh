@@ -1,0 +1,221 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# One-command Colab / headless Linux deployment for RGB MoCap.
+# Features:
+#   - Pulls/updates GitHub source repo
+#   - Restores single-file cached runtimes from Google Drive (zero small files, no recompiling)
+#   - Installs ONLY the requested algorithm(s) on cache miss and writes cache back to Drive
+#   - Syncs ONLY the requested algorithm weights from Drive PAX .tar to fast local SSD
+
+REPO_URL=""
+BRANCH="linux-port"
+WORK_DIR=""
+DRIVE_ROOT="/content/drive/MyDrive/RGBMocap"
+DATA_ROOT="/content/mocap_data"
+ALGOS=()
+WITH_BLENDER=0
+WITH_HAMER=0
+NO_SAVE_CACHE=0
+SKIP_WEIGHTS=0
+SKIP_APT=0
+DRY_RUN=0
+
+usage() {
+  cat <<'EOF'
+Usage: bash colab_deploy.sh [OPTIONS]
+
+Options:
+  --algo ALGO            Algorithm(s) to deploy: flow, exmr, gvhmr, gvhmr-core, sam31,
+                         sambody4d, all (repeatable or comma-separated; default: flow)
+  --repo URL             GitHub repository URL to clone/update (optional if already inside repo)
+  --branch NAME          Git branch to checkout/pull (default: linux-port)
+  --work-dir PATH        Local SSD repo checkout path (default: current repo or /content/RGBMocap4linux)
+  --drive-root PATH      Google Drive persistence folder (default: /content/drive/MyDrive/RGBMocap)
+  --data-root PATH       Local SSD RGB_MOCAP_DATA path (default: /content/mocap_data)
+  --with-blender         Include Blender 4.5 runtime (needed for .blend export / retarget)
+  --with-hamer           Also sync optional HaMeR weights (e.g. FlowHMR finger refinement)
+  --no-save-cache        Do not write newly built runtime cache back to Drive
+  --skip-weights         Skip syncing model weights from Drive
+  --skip-apt             Skip apt-get install of system packages (zstd, cmake, ffmpeg, etc.)
+  --dry-run              Print sync plan and exit without installing or unpacking
+  -h, --help             Show this help message
+
+Examples:
+  # Deploy only FlowHMR on Colab (fast, skips ExMR/GVHMR/GUI/Blender):
+  bash colab_deploy.sh --algo flow --drive-root /content/drive/MyDrive/RGBMocap
+
+  # Deploy ExMR + SAM 3.1 from GitHub on a fresh Colab L4/A100 VM:
+  bash colab_deploy.sh --repo https://github.com/<you>/RGBMocap4linux.git \
+    --algo exmr,sam31 --drive-root /content/drive/MyDrive/RGBMocap
+
+  # Deploy only SAM-Body4D (fully isolated, skips all 6 core runtimes):
+  bash colab_deploy.sh --algo sambody4d --drive-root /content/drive/MyDrive/RGBMocap
+EOF
+}
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --algo) ALGOS+=("$2"); shift 2 ;;
+    --repo) REPO_URL="$2"; shift 2 ;;
+    --branch) BRANCH="$2"; shift 2 ;;
+    --work-dir) WORK_DIR="$2"; shift 2 ;;
+    --drive-root) DRIVE_ROOT="$2"; shift 2 ;;
+    --data-root) DATA_ROOT="$2"; shift 2 ;;
+    --with-blender) WITH_BLENDER=1; shift ;;
+    --with-hamer) WITH_HAMER=1; shift ;;
+    --no-save-cache) NO_SAVE_CACHE=1; shift ;;
+    --skip-weights) SKIP_WEIGHTS=1; shift ;;
+    --skip-apt) SKIP_APT=1; shift ;;
+    --dry-run) DRY_RUN=1; shift ;;
+    -h|--help) usage; exit 0 ;;
+    *) echo "Unknown option: $1" >&2; usage; exit 2 ;;
+  esac
+done
+
+if (( ${#ALGOS[@]} == 0 )); then
+  ALGOS=("flow")
+fi
+
+# Resolve repo directory
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+if [[ -z "$WORK_DIR" ]]; then
+  if [[ -f "$SCRIPT_DIR/tools/colab_sync.py" ]]; then
+    WORK_DIR="$SCRIPT_DIR"
+  else
+    WORK_DIR="/content/RGBMocap4linux"
+  fi
+fi
+
+# 1. Clone or update GitHub repo if --repo is given
+if [[ -n "$REPO_URL" ]]; then
+  if [[ -d "$WORK_DIR/.git" ]]; then
+    echo "[colab_deploy] Updating existing repo at $WORK_DIR ($BRANCH)..."
+    git -C "$WORK_DIR" fetch origin "$BRANCH" --depth 1
+    git -C "$WORK_DIR" checkout "$BRANCH"
+    git -C "$WORK_DIR" pull --ff-only origin "$BRANCH"
+  else
+    echo "[colab_deploy] Cloning $REPO_URL ($BRANCH) -> $WORK_DIR ..."
+    git clone --depth 1 -b "$BRANCH" "$REPO_URL" "$WORK_DIR"
+  fi
+fi
+
+cd "$WORK_DIR"
+export PATH="$HOME/.local/bin:/root/.local/bin:/usr/local/cuda/bin:${PATH:-/usr/local/bin:/usr/bin:/bin}"
+export RGB_MOCAP_DATA="$DATA_ROOT"
+mkdir -p "$DATA_ROOT/models" "$DATA_ROOT/projects" "$DATA_ROOT/cache"
+
+# Build common args for colab_sync.py
+SYNC_ARGS=(--drive-root "$DRIVE_ROOT")
+for a in "${ALGOS[@]}"; do
+  SYNC_ARGS+=(--algo "$a")
+done
+if (( WITH_BLENDER == 1 )); then
+  SYNC_ARGS+=(--with-blender)
+fi
+if (( WITH_HAMER == 1 )); then
+  SYNC_ARGS+=(--with-hamer)
+fi
+
+if (( DRY_RUN == 1 )); then
+  exec python3 -B "$WORK_DIR/tools/colab_sync.py" plan "${SYNC_ARGS[@]}"
+fi
+
+# 2. Ensure minimal system tools (zstd for fast single-file archive cache, build tools for cache miss)
+if (( SKIP_APT == 0 )) && command -v apt-get >/dev/null 2>&1; then
+  missing_pkgs=()
+  command -v zstd >/dev/null 2>&1 || missing_pkgs+=(zstd)
+  command -v ffmpeg >/dev/null 2>&1 || missing_pkgs+=(ffmpeg)
+  command -v cmake >/dev/null 2>&1 || missing_pkgs+=(cmake)
+  command -v g++ >/dev/null 2>&1 || missing_pkgs+=(build-essential)
+  if (( ${#missing_pkgs[@]} > 0 )); then
+    echo "[colab_deploy] Installing missing system tools: ${missing_pkgs[*]}"
+    apt-get update -qq && apt-get install -y -qq "${missing_pkgs[@]}"
+  fi
+fi
+
+# Ensure uv is available for fast Python provisioning / symlink repair
+if ! command -v uv >/dev/null 2>&1; then
+  echo "[colab_deploy] Installing uv..."
+  curl -LsSf https://astral.sh/uv/install.sh | sh
+  export PATH="$HOME/.local/bin:/root/.local/bin:$PATH"
+fi
+
+# 3. Restore cached single-file runtimes from Google Drive (zero small files)
+echo "[colab_deploy] Checking Drive runtime cache at $DRIVE_ROOT/cache ..."
+set +e
+python3 -B "$WORK_DIR/tools/colab_sync.py" restore-runtime "${SYNC_ARGS[@]}" --strict
+RESTORE_RC=$?
+set -e
+
+# Parse algo flags to see what needs installing on cache miss
+JOINED_ALGOS=",$(IFS=,; echo "${ALGOS[*]}"),"
+NEED_CORE_INSTALL=0
+CORE_ALGOS=()
+NEED_SAM31=0
+NEED_SAMBODY4D=0
+
+IFS=',' read -ra TOKENS <<< "$(IFS=,; echo "${ALGOS[*]}")"
+for tok in "${TOKENS[@]}"; do
+  tok="$(echo "$tok" | tr '[:upper:]' '[:lower:]' | xargs)"
+  case "$tok" in
+    sambody4d) NEED_SAMBODY4D=1 ;;
+    sam31) NEED_SAM31=1; NEED_CORE_INSTALL=1; CORE_ALGOS+=("sam31") ;;
+    "") ;;
+    *) NEED_CORE_INSTALL=1; CORE_ALGOS+=("$tok") ;;
+  esac
+done
+
+# 4. Build only missing runtime(s) on cache miss, then finalize receipts
+if (( NEED_CORE_INSTALL == 1 )); then
+  INSTALL_ARGS=()
+  for ca in "${CORE_ALGOS[@]}"; do
+    INSTALL_ARGS+=(--algo "$ca")
+  done
+  if (( WITH_BLENDER == 0 )); then
+    INSTALL_ARGS+=(--skip-blender)
+  fi
+  if (( RESTORE_RC == 0 )); then
+    echo "[colab_deploy] All core runtimes restored from cache; refreshing receipts (--verify-only)..."
+    ./install_linux.sh "${INSTALL_ARGS[@]}" --verify-only
+  else
+    echo "[colab_deploy] Cache miss detected; installing selected core runtime(s): ${CORE_ALGOS[*]} ..."
+    ./install_linux.sh "${INSTALL_ARGS[@]}"
+  fi
+fi
+
+if (( NEED_SAM31 == 1 )); then
+  if [[ ! -d "$WORK_DIR/runtime_sam31" ]]; then
+    echo "[colab_deploy] Setting up optional SAM 3.1 overlay..."
+    ./setup_sam31.sh --yes
+  fi
+fi
+
+if (( NEED_SAMBODY4D == 1 )); then
+  if [[ ! -x "$WORK_DIR/runtime_sambody4d/bin/python" ]]; then
+    echo "[colab_deploy] Setting up isolated SAM-Body4D runtime (--skip-checkpoints; weights synced separately)..."
+    ./setup_sambody4d.sh --skip-checkpoints
+  fi
+fi
+
+# Write newly built single-file runtime cache back to Drive if there was a miss
+if (( RESTORE_RC != 0 && NO_SAVE_CACHE == 0 )); then
+  echo "[colab_deploy] Saving built runtime cache back to Drive (single file per module)..."
+  python3 -B "$WORK_DIR/tools/colab_sync.py" pack-runtime "${SYNC_ARGS[@]}" --prune-old
+fi
+
+# 5. Sync selected algorithm weights from Drive PAX .tar to local SSD
+if (( SKIP_WEIGHTS == 0 )); then
+  echo "[colab_deploy] Syncing selected weights to local SSD ($DATA_ROOT/models)..."
+  python3 -B "$WORK_DIR/tools/colab_sync.py" sync-weights "${SYNC_ARGS[@]}" --data-root "$DATA_ROOT"
+fi
+
+echo ""
+echo "=== RGB MoCap Colab Deploy Ready ==="
+echo "  Repo     : $WORK_DIR"
+echo "  Data/SSD : export RGB_MOCAP_DATA=\"$DATA_ROOT\""
+echo "  Drive    : $DRIVE_ROOT"
+echo "  Algos    : ${ALGOS[*]}"
+echo "Next:"
+echo "  export RGB_MOCAP_DATA=\"$DATA_ROOT\""
+echo "  ./rgbmocap-cli.sh doctor"

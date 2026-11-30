@@ -31,8 +31,12 @@ Provisions:
   - _motion_correction C++17 native solver, 25 auxiliary body assets, Camera Alignment overlay
 
 Options:
+  --algo ALGO              Install only selected algorithm runtime(s): all (default),
+                           flow, exmr, gvhmr, gvhmr-core, sam31, gui, shared
+                           (comma-separated or repeatable, e.g. --algo flow)
   --blender-tarball PATH   Use a local blender-4.5.16-linux-x64.tar.xz archive
   --skip-blender           Skip Blender 4.5 extraction
+  --skip-camera-alignment  Skip optional Camera Alignment overlay
   --verify-only            Verify existing runtimes and refresh receipts without reinstalling
   --verify-all             Force full package verification
   --force-reinstall        Recreate runtime directories from scratch

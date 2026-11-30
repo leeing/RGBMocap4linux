@@ -21,6 +21,42 @@ BLENDER_URLS = (
 )
 PYTORCH_CU128_INDEX = 'https://download.pytorch.org/whl/cu128'
 SKIP_POSIX_PACKAGES = frozenset({'win32-setctime', 'win32_setctime', 'pywin32', 'pywinpty'})
+ALL_CORE_GROUPS = ('shared', 'gui', 'flow', 'hand', 'htd', 'exmr')
+ALGO_TO_GROUPS: dict[str, tuple[str, ...]] = {
+    'all': ALL_CORE_GROUPS,
+    'shared': ('shared',),
+    'base': ('shared',),
+    'gui': ('shared', 'gui'),
+    'flow': ('shared', 'flow'),
+    'flowhmr': ('shared', 'flow'),
+    'exmr': ('shared', 'exmr'),
+    'sam31': ('shared', 'exmr'),
+    'gvhmr': ('shared', 'hand', 'htd'),
+    'gvhmr-core': ('shared',),
+    'hand': ('shared', 'hand'),
+    'htd': ('shared', 'htd'),
+}
+
+
+def resolve_selected_groups(raw_algos: list[str] | None) -> set[str]:
+    """Resolve --algo arguments (comma-separated or repeated) into runtime group keys."""
+    if not raw_algos:
+        return set(ALL_CORE_GROUPS)
+    tokens: list[str] = []
+    for item in raw_algos:
+        for tok in item.split(','):
+            t = tok.strip().lower()
+            if t:
+                tokens.append(t)
+    if not tokens:
+        return set(ALL_CORE_GROUPS)
+    selected: set[str] = set()
+    for tok in tokens:
+        if tok not in ALGO_TO_GROUPS:
+            valid = ', '.join(sorted(ALGO_TO_GROUPS))
+            raise ValueError(f"Unsupported --algo value '{tok}'. Choose from: {valid}")
+        selected.update(ALGO_TO_GROUPS[tok])
+    return selected
 
 
 def sha256_file(path: Path) -> str:
@@ -179,7 +215,13 @@ def check_gui_xcb_libs() -> None:
         print('[Linux Setup] Verified Qt6 XCB platform plugin shared libraries (libqxcb.so).', flush=True)
 
 
-def provision_python_runtimes(uv: Path, *, force: bool = False) -> None:
+def provision_python_runtimes(
+    uv: Path,
+    *,
+    force: bool = False,
+    groups: set[str] | None = None,
+) -> None:
+    selected = set(ALL_CORE_GROUPS) if groups is None else (set(groups) | {'shared'})
     bootstrap_dir = ROOT / '.setup/bootstrap-git'
     bootstrap_dir.mkdir(parents=True, exist_ok=True)
     uv_dest = bootstrap_dir / 'uv'
@@ -189,15 +231,22 @@ def provision_python_runtimes(uv: Path, *, force: bool = False) -> None:
         os.chmod(tmp_uv, 0o755)
         os.replace(tmp_uv, uv_dest)
 
-    print('[Linux Setup] Building deterministic bundled pure-Python wheels...', flush=True)
+    print(
+        f"[Linux Setup] Building deterministic bundled pure-Python wheels "
+        f"(selected groups: {', '.join(g for g in ALL_CORE_GROUPS if g in selected)})...",
+        flush=True,
+    )
     built_wheels = build_bundled_wheels(bootstrap_dir / 'wheels')
     lock = json.loads((ROOT / 'installer/runtime-lock.json').read_text(encoding='utf-8'))
     groups_by_key = {g['key']: g for g in lock['groups']}
     req_dir = ROOT / '.setup/tmp/linux-requirements'
     req_dir.mkdir(parents=True, exist_ok=True)
 
-    # Ensure CPython 3.10.22 and 3.12.10 are available in uv's managed Python store
-    for py_ver in ('3.10.22', '3.12.10'):
+    # Ensure only the needed managed CPython version(s) are installed via uv
+    needed_py = ['3.10.22']
+    if 'exmr' in selected:
+        needed_py.append('3.12.10')
+    for py_ver in needed_py:
         res = subprocess.run([str(uv), 'python', 'find', py_ver], env=clean_uv_env(), capture_output=True, text=True)
         if res.returncode != 0:
             print(f'[Linux Setup] Installing managed CPython {py_ver} via uv...', flush=True)
@@ -234,6 +283,8 @@ def provision_python_runtimes(uv: Path, *, force: bool = False) -> None:
 
     # 2. Overlays over shared: gui, flow, hand, htd
     for key in ('gui', 'flow', 'hand', 'htd'):
+        if key not in selected:
+            continue
         grp = groups_by_key[key]
         ov_dir = ROOT / grp['target']
         if not force and runtime_group_quick_ok(grp):
@@ -252,32 +303,34 @@ def provision_python_runtimes(uv: Path, *, force: bool = False) -> None:
             '--index-strategy', 'unsafe-best-match',
             '--no-deps', '-r', ov_req,
         ])
-    check_gui_xcb_libs()
+    if 'gui' in selected:
+        check_gui_xcb_libs()
 
     # 3. exmr -> runtime_exmr/ (Python 3.12.10)
-    exmr = groups_by_key['exmr']
-    exmr_dir = ROOT / 'runtime_exmr'
-    if not force and runtime_group_quick_ok(exmr):
-        print('[Linux Setup] Keeping verified runtime_exmr/ (exmr, Python 3.12.10).', flush=True)
-    else:
-        print('[Linux Setup] Provisioning runtime_exmr/ (exmr, Python 3.12.10 + PyTorch 2.8.0+cu128)...', flush=True)
-        if exmr_dir.exists():
-            shutil.rmtree(exmr_dir)
-        run_cmd([uv, 'venv', exmr_dir, '--python', exmr['python']])
-        run_cmd([
-            uv, 'pip', 'install', '--python', exmr_dir / 'bin/python',
-            '--extra-index-url', PYTORCH_CU128_INDEX,
-            '--index-strategy', 'unsafe-best-match',
-            'torch==2.8.0+cu128', 'torchvision==0.23.0+cu128',
-        ])
-        exmr_req = req_dir / 'exmr.txt'
-        exmr_req.write_text('\n'.join(group_requirement_lines(exmr, bootstrap_dir)) + '\n', encoding='utf-8')
-        run_cmd([
-            uv, 'pip', 'install', '--python', exmr_dir / 'bin/python',
-            '--extra-index-url', PYTORCH_CU128_INDEX,
-            '--index-strategy', 'unsafe-best-match',
-            '--no-deps', '-r', exmr_req,
-        ])
+    if 'exmr' in selected:
+        exmr = groups_by_key['exmr']
+        exmr_dir = ROOT / 'runtime_exmr'
+        if not force and runtime_group_quick_ok(exmr):
+            print('[Linux Setup] Keeping verified runtime_exmr/ (exmr, Python 3.12.10).', flush=True)
+        else:
+            print('[Linux Setup] Provisioning runtime_exmr/ (exmr, Python 3.12.10 + PyTorch 2.8.0+cu128)...', flush=True)
+            if exmr_dir.exists():
+                shutil.rmtree(exmr_dir)
+            run_cmd([uv, 'venv', exmr_dir, '--python', exmr['python']])
+            run_cmd([
+                uv, 'pip', 'install', '--python', exmr_dir / 'bin/python',
+                '--extra-index-url', PYTORCH_CU128_INDEX,
+                '--index-strategy', 'unsafe-best-match',
+                'torch==2.8.0+cu128', 'torchvision==0.23.0+cu128',
+            ])
+            exmr_req = req_dir / 'exmr.txt'
+            exmr_req.write_text('\n'.join(group_requirement_lines(exmr, bootstrap_dir)) + '\n', encoding='utf-8')
+            run_cmd([
+                uv, 'pip', 'install', '--python', exmr_dir / 'bin/python',
+                '--extra-index-url', PYTORCH_CU128_INDEX,
+                '--index-strategy', 'unsafe-best-match',
+                '--no-deps', '-r', exmr_req,
+            ])
 
 
 def resolve_blender_tarball(explicit: Path | None = None) -> Path:
@@ -396,7 +449,14 @@ def build_native_motion_correction() -> None:
     run_cmd([py, ROOT / 'tools/build_motion_correction.py'])
 
 
-def verify_and_write_receipts(*, verify_all: bool = False) -> None:
+def verify_and_write_receipts(
+    *,
+    verify_all: bool = False,
+    groups: set[str] | None = None,
+    skip_camera_alignment: bool = False,
+) -> None:
+    selected = set(ALL_CORE_GROUPS) if groups is None else (set(groups) | {'shared'})
+    is_partial = selected != set(ALL_CORE_GROUPS)
     sys.path.insert(0, str(ROOT))
     sys.path.insert(0, str(ROOT / 'tools'))
     from installer import engine
@@ -423,13 +483,30 @@ def verify_and_write_receipts(*, verify_all: bool = False) -> None:
             shutil.copy2(origin, resources / name)
         ids = engine.group_ids(lock)
 
-        # Verify all 6 profiles via verify_runtime.py (RECORD SHA-256 hashes + runtime_registry.activate + imports)
+        # Preserve previously verified reports for non-selected groups if their directories exist
+        existing_reports: dict[str, dict] = {}
+        receipt_file = ROOT / 'SETUP_RECEIPT.json'
+        if is_partial and receipt_file.is_file():
+            try:
+                prev = json.loads(receipt_file.read_text(encoding='utf-8'))
+                if isinstance(prev.get('runtimes'), dict):
+                    existing_reports = prev['runtimes']
+            except Exception:
+                existing_reports = {}
+
+        # Verify selected profiles via verify_runtime.py (RECORD SHA-256 hashes + runtime_registry.activate + imports)
         checked, retained = reuse_verification(ROOT, lock, ids, force=verify_all)
         reports: dict[str, dict] = {}
         logs_dir = ROOT / '.setup/logs'
         logs_dir.mkdir(parents=True, exist_ok=True)
         for grp in lock['groups']:
             key = grp['key']
+            if key not in selected:
+                if key in existing_reports and (ROOT / grp['target']).is_dir():
+                    reports[key] = existing_reports[key]
+                else:
+                    print(f"[Linux Setup] Skipping profile '{key}' (not in selected --algo set).", flush=True)
+                continue
             if key in checked:
                 reports[key] = checked[key]
                 print(
@@ -444,7 +521,8 @@ def verify_and_write_receipts(*, verify_all: bool = False) -> None:
                     f"(checked_files={reports[key]['checked_files']}, torch={reports[key]['torch']}, numpy={reports[key]['numpy']}).",
                     flush=True,
                 )
-        check_gui_xcb_libs()
+        if 'gui' in selected:
+            check_gui_xcb_libs()
 
         # Verify native correction + FlowSAM source contract
         native_code = (
@@ -465,7 +543,7 @@ def verify_and_write_receipts(*, verify_all: bool = False) -> None:
             'id': lock['id'],
             'version': lock['version'],
             'runtimes': reports,
-            'group_ids': ids,
+            'group_ids': {k: v for k, v in ids.items() if k in reports},
             'models_included': False,
         })
 
@@ -498,34 +576,53 @@ def verify_and_write_receipts(*, verify_all: bool = False) -> None:
         except Exception as exc:
             print(f'[Linux Setup] Note: runtime verification cache skipped: {exc}', flush=True)
 
-        # Prepare Camera alignment overlay using runtime/bin/python so mocap imports have numpy/torch
-        print('[Linux Setup] Preparing Camera Alignment support overlay...', flush=True)
-        opt_code = (
-            'import sys; sys.path.insert(0, sys.argv[1]); '
-            'from mocap.runtime_registry import activate; activate(sys.argv[1], "shared"); '
-            'from tools.optional_support import prepare; prepare(sys.argv[1])'
-        )
-        run_cmd([ROOT / 'runtime/bin/python', '-I', '-X', 'utf8', '-B', '-c', opt_code, str(ROOT)])
+        # Prepare Camera alignment overlay using runtime/bin/python when Flow or full install is selected
+        if skip_camera_alignment or (is_partial and 'flow' not in selected):
+            print('[Linux Setup] Skipping optional Camera Alignment overlay for selected --algo set.', flush=True)
+        else:
+            print('[Linux Setup] Preparing Camera Alignment support overlay...', flush=True)
+            opt_code = (
+                'import sys; sys.path.insert(0, sys.argv[1]); '
+                'from mocap.runtime_registry import activate; activate(sys.argv[1], "shared"); '
+                'from tools.optional_support import prepare; prepare(sys.argv[1])'
+            )
+            run_cmd([ROOT / 'runtime/bin/python', '-I', '-X', 'utf8', '-B', '-c', opt_code, str(ROOT)])
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--uv', type=Path, default=None, help='Explicit path to uv binary.')
+    parser.add_argument(
+        '--algo',
+        action='append',
+        default=None,
+        metavar='ALGO',
+        help=(
+            'Selectively install runtimes for specific algorithm(s) instead of all 6 profiles. '
+            'Repeatable or comma-separated: all, flow, exmr, gvhmr, gvhmr-core, sam31, gui, shared (default: all).'
+        ),
+    )
     parser.add_argument('--blender-tarball', type=Path, default=None, help='Path to Blender 4.5 Linux x64 .tar.xz.')
     parser.add_argument('--skip-blender', action='store_true', help='Skip Blender 4.5 extraction.')
-    parser.add_argument('--force-reinstall', action='store_true', help='Recreate runtime directories from scratch.')
-    parser.add_argument('--verify-only', action='store_true', help='Only verify runtimes and refresh receipts.')
+    parser.add_argument('--skip-camera-alignment', action='store_true', help='Skip optional Camera Alignment overlay.')
+    parser.add_argument('--force-reinstall', action='store_true', help='Recreate selected runtime directories from scratch.')
+    parser.add_argument('--verify-only', action='store_true', help='Only verify selected runtimes and refresh receipts.')
     parser.add_argument('--verify-all', action='store_true', help='Force full runtime verification.')
     parser.add_argument('--phase', choices=('all', 'runtimes', 'finalize'), default='all')
     args = parser.parse_args()
 
+    selected_groups = resolve_selected_groups(args.algo)
     uv = find_uv(args.uv)
     if args.phase in ('all', 'runtimes') and not args.verify_only:
-        provision_python_runtimes(uv, force=args.force_reinstall)
+        provision_python_runtimes(uv, force=args.force_reinstall, groups=selected_groups)
         provision_blender(args.blender_tarball, skip=args.skip_blender, force=args.force_reinstall)
         stage_external_assets()
     if args.phase in ('all', 'finalize'):
-        verify_and_write_receipts(verify_all=args.verify_all)
+        verify_and_write_receipts(
+            verify_all=args.verify_all,
+            groups=selected_groups,
+            skip_camera_alignment=args.skip_camera_alignment,
+        )
     return 0
 
 

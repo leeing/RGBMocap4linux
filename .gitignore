@@ -75,7 +75,9 @@ AGENTS.md
 CLAUDE.md
 GEMINI.md
 CODEX.md
-.agents/
+.agents/*
+!.agents/skills/
+!.agents/skills/**
 .codex/
 .vscode/
 .idea/
