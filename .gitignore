@@ -120,3 +120,28 @@ third_party/**/.git/
 # Optional SAM-Body4D isolated runtime and upstream checkout
 /runtime_sambody4d/
 /third_party/sam-body4d/
+
+# Fork / Colab / Linux local artifacts, archives, Gradio & OS/editor junk
+*.zst
+*.ply
+*.receipt.json
+.synced_*.json
+/outputs/
+/output/
+/videos/
+/mocap_data/
+/tmp/
+.gradio/
+gradio_cached_examples/
+.ipynb_checkpoints/
+.claude/
+.cursor/
+.gemini/
+.DS_Store
+Thumbs.db
+*.swp
+*.swo
+*~
+*.orig
+*.tmp
+*.bak

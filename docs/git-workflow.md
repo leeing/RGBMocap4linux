@@ -83,6 +83,13 @@ git config --local rerere.enabled true
 - 若本地 `linux-port` 落后于 `origin/linux-port`，先停止提示同步；
 - 合并完成后**不会自动推送 `linux-port`**，待完成回归测试后再手动 `git push origin linux-port`。
 
+### 自动每日同步 `main`（GitHub Actions）
+
+仓库在 `.github/workflows/sync-upstream-main.yml` 中配置了每日定时任务（每天 `02:00 UTC` / 北京时间 `10:00`，亦支持在 GitHub Actions 页面手动触发 `workflow_dispatch`）：
+- 仅将 `origin/main` 以 Fast-forward only 方式同步至 `upstream/main`（遇非上游提交直接报错退出，绝不强推）；
+- 不会自动改写或合并 `linux-port`，后续仍由开发者在本地执行 `./scripts/sync-upstream.sh` 完成合并与回归测试；
+- **注意**：GitHub Actions 的 `schedule` 仅在仓库默认分支生效，请确保仓库默认分支已设为 `linux-port`，且在 `Settings → Actions → General → Workflow permissions` 中允许 `Read and write permissions`（或依赖工作流内声明的 `contents: write`）。
+
 ---
 
 ## 4. 合并冲突处理指南

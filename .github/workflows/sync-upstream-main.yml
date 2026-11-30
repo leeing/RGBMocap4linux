@@ -1,0 +1,76 @@
+name: Sync Upstream Main
+
+# Runs daily on the repository's default branch (`linux-port`) and fast-forwards
+# `origin/main` to `upstream/main` (https://github.com/toyxyz/toyxyz_RGBMocap.git).
+# Never force-pushes, never writes custom commits to `main`, and never touches `linux-port`.
+
+on:
+  schedule:
+    # Daily at 02:00 UTC (10:00 UTC+8)
+    - cron: '0 2 * * *'
+  workflow_dispatch:
+
+concurrency:
+  group: sync-upstream-main
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  sync-main:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout origin/main (full history for FF check)
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+
+      - name: Fast-forward main from upstream/main
+        run: |
+          set -euo pipefail
+
+          git remote add upstream https://github.com/toyxyz/toyxyz_RGBMocap.git
+          git fetch --no-tags upstream main
+
+          OLD_SHA="$(git rev-parse HEAD)"
+          UPSTREAM_SHA="$(git rev-parse upstream/main)"
+          AHEAD_COUNT="$(git rev-list --count "${UPSTREAM_SHA}..${OLD_SHA}")"
+          BEHIND_COUNT="$(git rev-list --count "${OLD_SHA}..${UPSTREAM_SHA}")"
+
+          echo "origin/main   : ${OLD_SHA}"
+          echo "upstream/main : ${UPSTREAM_SHA}"
+          echo "ahead=${AHEAD_COUNT}, behind=${BEHIND_COUNT}"
+
+          if (( AHEAD_COUNT > 0 )); then
+            echo "::error::origin/main has ${AHEAD_COUNT} non-upstream commit(s). Refusing to overwrite or force-push."
+            exit 1
+          fi
+
+          if (( BEHIND_COUNT == 0 )); then
+            echo "origin/main is already up to date with upstream/main (${OLD_SHA:0:12})."
+            {
+              echo "### Upstream Main Sync"
+              echo "- Status: Already up to date"
+              echo "- Commit: \`${OLD_SHA}\`"
+            } >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+
+          git merge --ff-only upstream/main
+          git push origin main
+
+          {
+            echo "### Upstream Main Sync"
+            echo "- Status: Fast-forwarded **${BEHIND_COUNT}** commit(s) to \`origin/main\`"
+            echo "- Previous: \`${OLD_SHA:0:12}\`"
+            echo "- Current:  \`${UPSTREAM_SHA:0:12}\`"
+            echo ""
+            echo "#### Synced commits"
+            echo '```text'
+            git log --oneline "${OLD_SHA}..${UPSTREAM_SHA}"
+            echo '```'
+            echo ""
+            echo "> Note: \`linux-port\` is not modified automatically. Run \`./scripts/sync-upstream.sh\` locally to merge \`main\` into \`linux-port\` and verify tests."
+          } >> "$GITHUB_STEP_SUMMARY"
