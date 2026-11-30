@@ -74,12 +74,13 @@ def infer(pipe, work, emit):
         request = Path(folder)/'samples.npz'
         output = request.with_suffix('.json')
         np.savez(request, frames=frames, images=images, background=background)
-        command = [str(ROOT/'runtime/python.exe'), '-I', '-X', 'utf8', '-B', '-u',
+        from .platform_paths import no_window_flags, runtime_python
+        command = [str(runtime_python(ROOT/'runtime')), '-I', '-X', 'utf8', '-B', '-u',
                    str(ROOT/'worker_boot.py'), 'flow_prompthmr_gravity', str(request)]
         emit('progress', current=0, total=len(frames), message='PromptHMR: estimate background vertical with GeoCalib')
         with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                               text=True, encoding='utf-8', errors='replace',
-                              creationflags=0x08000000) as process:
+                              creationflags=no_window_flags()) as process:
             tail = []
             try:
                 for line in process.stdout:
