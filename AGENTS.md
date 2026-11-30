@@ -19,3 +19,21 @@ the optional DroidCalib/LieTorch moving-camera build, follow
 - Preserve inference and selected-result behavior when working on preview, contacts or export. Review the relevant code and validation records before changing numerical processing. For Manny/Quinn FBX, follow the [UE5 Mannequin export guide](docs/AGENT_GUIDE.md#ue5-mannequin-fbx-export-implementation).
 - Resource Safety defaults on below Resource Mode. Its local `config/local.json` preference controls measured low-RAM/commit stopping and the PyTorch VRAM allocator cap. Off must retain adaptive routing, actual OOM recovery, stall detection and generation protection. Do not save it in projects or inference identities; see `docs/PERFORMANCE.md#resource-safety`.
 - Follow the user's request and perform checks appropriate to the change. Do not claim an inference, import, export, GPU, playback or clean-install test that was not actually run.
+
+## Git Branch & Fork Maintenance Rules (RGBMocap4linux)
+
+For the full branch architecture, upstream sync flow, conflict handling and recovery procedures, see [docs/git-workflow.md](docs/git-workflow.md).
+
+- `main` is a pure mirror of `upstream/main` (`https://github.com/toyxyz/toyxyz_RGBMocap.git`). Never perform independent development on `main`; update it only via Fast-forward from `upstream/main`.
+- `linux-port` is the project's default development branch and long-term maintenance branch.
+- Always check the current branch and working tree status (`git status -sb`, `git branch -vv`) before starting any development work.
+- Simple, well-scoped changes may be committed directly on `linux-port`.
+- Use `feature/*` branches for complex independent features and `fix/*` branches for standalone bug fixes (branched from `linux-port`).
+- All fork-specific code, documentation, scripts, and configuration changes must go only into `linux-port` or branches derived from `linux-port` — never into `main`.
+- Use `./scripts/sync-upstream.sh` (test with `--dry-run` first) to synchronize upstream updates.
+- Always absorb upstream updates from `main` into `linux-port` via `git merge` (never rebase `linux-port` or rewrite existing history).
+- Never run Force Push (`git push --force` / `--force-with-lease`) on `main` or `linux-port`.
+- Run relevant regression tests after every upstream merge before pushing `linux-port`.
+- Follow the minimal-intrusion principle: decouple Linux-specific logic into dedicated modules/scripts wherever possible to minimize future merge conflicts with upstream core files.
+- Keep commits atomic and focused on one logical change.
+- Never push code to or submit pull requests against the upstream author's repository (`toyxyz/toyxyz_RGBMocap`) without explicit user authorization.
