@@ -121,12 +121,14 @@ else
 fi
 DEV_BEHIND_UPSTREAM="$(git rev-list --count "$LOCAL_DEV_SHA..$UPSTREAM_SHA")"
 
+ORIGIN_MAIN_DISP="${ORIGIN_MAIN_SHA:0:12}"
+[[ -n "$ORIGIN_MAIN_DISP" ]] || ORIGIN_MAIN_DISP="<missing>"
 echo ""
 echo "=== Upstream Sync Summary ==="
 echo "  current branch : ${ORIG_BRANCH:-DETACHED}"
 echo "  upstream/$MAIN_BRANCH  : ${UPSTREAM_SHA:0:12}"
 echo "  local $MAIN_BRANCH     : ${LOCAL_MAIN_SHA:0:12} (behind upstream by $MAIN_BEHIND_UPSTREAM)"
-echo "  origin/$MAIN_BRANCH    : ${ORIGIN_MAIN_SHA:+${ORIGIN_MAIN_SHA:0:12}}${ORIGIN_MAIN_SHA:-<missing>} (behind upstream by $ORIGIN_MAIN_BEHIND)"
+echo "  origin/$MAIN_BRANCH    : ${ORIGIN_MAIN_DISP} (behind upstream by $ORIGIN_MAIN_BEHIND)"
 echo "  local $DEV_BRANCH : ${LOCAL_DEV_SHA:0:12} (missing $DEV_BEHIND_UPSTREAM upstream commit(s))"
 if [[ -n "$ORIGIN_DEV_SHA" ]]; then
   echo "  origin/$DEV_BRANCH: ${ORIGIN_DEV_SHA:0:12} (local ahead=$DEV_AHEAD_ORIGIN, behind=$DEV_BEHIND_ORIGIN)"
