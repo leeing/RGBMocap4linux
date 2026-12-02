@@ -183,6 +183,8 @@ input. Do not replace the YAML or invalidate motion to add this metadata.
 
 Start with the [model guide index](models/README.md), then [ExMR](models/EXMR.md), [FlowHMR](models/FLOWHMR.md), [GVHMR](models/GVHMR.md), [MAMMA](MAMMA.md), [PromptHMR](models/PROMPTHMR.md) or [GEM-X](models/GEMX.md) for exact setup and controls. The [user guide](USER_GUIDE.md#recorded-processing-time-and-vram) includes observed timings, conditions and VRAM; these are historical measurements, not minimum specifications. FlowHMR has a 5,000-frame per-take limit and available memory may require less. MAMMA retains its 4–1,800-frame common trim and eight-person limits; there is no fixed camera-count maximum. Four-column thumbnails are a layout, not admission control. Do not change numerical precision, temporal context or model settings merely to improve a benchmark.
 
+The [Motion FPS](USER_GUIDE.md#motion-fps) selector defaults to the legacy 30 fps grid. Original FPS validates decoded presentation timestamps, records the exact CFR numerator and denominator, and prepares an independent result for each model and trim. Preserve both workspace result pointers when saving a copy. Keep the 30 fps inference and RIFE paths compatible with existing projects. Test high-FPS live delivery separately from the offline bake, which preserves every sample.
+
 Use **Model Manager** for the selected model and add-ons. Automatic download may fail, especially on Google Drive. Gated models require the user to register, accept upstream terms and obtain files; use **Manual Download...** and **Import...**. Do not handle provider passwords or redistribute licensed weights. Imports validate files; several model receipts tie validity to file size, timestamp and expected hash. If a copied file is not marked ready, import it again rather than assuming it is missing or editing receipts.
 
 ### Installation routes
@@ -269,6 +271,8 @@ tracker implementation, checkpoint, prompt and relevant frame/markers. Preserve
 the previous People result if a prompt or marker fails. Retain source trim
 validation and the nearest valid working frame, including the final frame of a
 high-FPS source. Keep the detector's final forward batch within the trim.
+Preserve detector batching for reproducible tracks. Postprocess each frame
+separately and evict delivered output masks from both propagation directions.
 Resource Mode can offload tracker state and mask caches to CPU RAM. The SAM 3.1
 entry point retries a fast CUDA OOM once in a fresh ExMR process and publishes
 only the completed result. Preserve Resource Safety and retain OOM recovery

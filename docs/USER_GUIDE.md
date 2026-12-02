@@ -562,7 +562,9 @@ For ExMR, FlowHMR and GVHMR:
 
 1. Choose an **AI Motion Model**, then **File → Open Video**, or drop a video
    into the workspace.
-2. Optionally trim the timeline's **Video** track by dragging its ends.
+2. Optionally trim the timeline's **Video** track by dragging its ends. Both
+   visible endpoints are included. The video track sets the range even when
+   the source audio begins earlier or continues after the last video frame.
 3. Use **Model Manager** to prepare the selected model's files.
 4. For ExMR/FlowHMR/GVHMR with several people, use **Find person** and check
    who to reconstruct. MAMMA/PromptHMR track people during reconstruction.
@@ -592,8 +594,8 @@ New ExMR/FlowHMR/GVHMR processing ranges stay under that model's `clips` folder;
 MAMMA and PromptHMR use their own inference/result generation folders. The previous project
 folder format is not migrated; open the original video to create a new project.
 Model weights remain in the app's model
-library. Trimming does not modify the original video. Processing uses a
-30 fps working clip; camera sampling does not reduce its motion frame count.
+library. Trimming preserves the original video. The default working clip runs
+at 30 fps. Camera sampling preserves the motion frame count.
 
 When reconstructing several people or visible takes with ExMR, FlowHMR or
 GVHMR, RGB MoCap processes the same stage for each actor in turn using one loaded
@@ -616,11 +618,48 @@ Choose **File > Settings...** to select **Dark** or **Light** and adjust
 text, buttons, and panels together. **Default** resets the choices to **Dark**
 and **100%**. Select **OK** to apply and save your choices immediately.
 
-### RIFE frame interpolation
+### Motion FPS
 
-**RIFE Frame Interpolation** is below the Movie Clip preview, next to **Find
-person** when that button is available. It starts off for new videos. Enable it
-to create a 30 fps working clip from a video below 30 fps before finding people
+The **Motion FPS** dropdown is below the Movie Clip preview, after the
+person tracker and before **RIFE Frame Interpolation**. In a narrow pane,
+the controls wrap onto additional rows.
+
+- **30 fps (Default)** uses the standard 30 fps reconstruction workflow.
+  Existing projects open in this mode unless they were saved in **Original FPS**.
+- **Original FPS** uses the source video frame grid for person detection,
+  reconstruction, motion correction, playback, character retargeting, and
+  export. ExMR and FlowHMR support up to 120 fps. PromptHMR supports up to
+  60 fps. The option requires constant frame rate input. Use **30 fps
+  (Default)** for variable-frame-rate video and for other models.
+
+When you change mode, RGB MoCap looks for a saved result for the selected
+model and trim. If the new mode has no matching result, use **Reconstruct 3D**.
+Each mode keeps its own results. A longer high-FPS trim contains more frames
+and may need to be shortened to fit the model's frame or memory limits.
+Select **Save Project As** to copy both modes and their saved results.
+
+Moving-camera tracks follow the motion timeline. In FlowHMR, **Every Frame**
+estimates the camera at every working frame. **Auto** may sample more sparsely
+and interpolate. In ExMR, SimpleVO estimates rotation every eight working frames
+and interpolates the rest. PromptHMR's moving-camera solver receives all working
+frames. GVHMR, MAMMA, GEM-X and ViDiHand2 keep their 30 fps workflows.
+
+BVH, FBX, Blender projects and preview videos use the motion's sample rate.
+Blender and Unreal bake preserve the motion samples and their timing.
+The 3D Viewport header shows the motion timeline rate. On a 60 Hz display,
+120 fps motion plays at its normal speed while the viewport draws the latest
+pose at the display cadence. Stepping through frames still reaches every pose.
+Live streaming follows the same timeline, dropping late display updates when
+the receiver or the workstation cannot keep up. For high-FPS live playback,
+[build the current Unreal sender](UNREAL_LIVE_LINK.md#build-the-sender-locally)
+or use the current Blender add-on. VMD keeps its 30 fps requirement, and Live Link
+Face CSV represents timing on its 30 fps timecode grid.
+
+### RIFE Frame Interpolation
+
+**RIFE Frame Interpolation** is below the Movie Clip preview, next to **Motion
+FPS**. It is available in **30 fps (Default)** mode and starts off for new
+videos. Enable it to create a 30 fps working clip from a video below 30 fps before finding people
 or reconstructing. Inputs at 30 fps or higher still use the standard converter.
 The original video and audio are preserved.
 
