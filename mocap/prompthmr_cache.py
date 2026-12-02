@@ -49,6 +49,9 @@ FASTCAM_BASELINE = {
     'c10d084216bf4313650407d8ad416de8aa02f809b398cef75849e7c30f3d883d',
     'e737a47bdd5b568bc444b94c00415362c69d52898ac33575f6e3da70cc6a5d71':
     'c10d084216bf4313650407d8ad416de8aa02f809b398cef75849e7c30f3d883d',
+    # Cross-platform no_window_flags() plumbing only; matches upstream main (cbc985f).
+    '2a94f77e72ce740b9b8db9a3abf880dbcfe243faa63a35e485c63142c8ac2dac':
+    '40566879e6678fbb60a000be24208fad98e771fbbfaafdece19ebbf7d2b418df',
 }
 
 
