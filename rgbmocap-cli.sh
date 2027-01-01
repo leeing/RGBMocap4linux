@@ -22,4 +22,14 @@ if [ -e /dev/dxg ] && [ -d /usr/lib/wsl/lib ]; then
     esac
 fi
 
-exec "$ROOT/runtime/bin/python" -I -X utf8 "$ROOT/tools/linux_cli.py" "$@"
+case "${1:-}" in
+    upstream)
+        shift
+        exec "$PYTHON_BIN" -I -X utf8 "$ROOT/cli_boot.py" "$@"
+        ;;
+    check|reconstruct|correct|contacts|face|character|export|project|prepare-preview|preview|reference-fbx|stream|batch|open)
+        exec "$PYTHON_BIN" -I -X utf8 "$ROOT/cli_boot.py" "$@"
+        ;;
+esac
+
+exec "$PYTHON_BIN" -I -X utf8 "$ROOT/tools/linux_cli.py" "$@"

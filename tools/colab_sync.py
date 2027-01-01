@@ -33,11 +33,19 @@ ALGO_RUNTIME_MODULES: dict[str, tuple[str, ...]] = {
     "base": ("shared",),
     "flow": ("shared", "flow"),
     "flowhmr": ("shared", "flow"),
+    "flow_soma": ("shared", "flow"),
+    "soma_x": ("shared", "flow"),
     "exmr": ("shared", "exmr"),
     "gvhmr": ("shared", "gvhmr_addons"),
     "gvhmr-core": ("shared",),
     "gui": ("shared", "gui"),
     "sam31": ("shared", "exmr", "sam31"),
+    "mose3": ("shared", "exmr", "mose3"),
+    "gemx": ("shared", "exmr", "gemx"),
+    "prompthmr": ("shared", "prompthmr"),
+    "phmr": ("shared", "prompthmr"),
+    "mamma": ("shared", "mamma"),
+    "vidihand2": ("shared", "flow", "vidihand2"),
     "sambody4d": ("sambody4d",),
 }
 
@@ -48,11 +56,19 @@ ALGO_WEIGHT_PACKS: dict[str, tuple[str, ...]] = {
     "base": ("common",),
     "flow": ("common", "sam3d_body", "flow"),
     "flowhmr": ("common", "sam3d_body", "flow"),
+    "flow_soma": ("common", "sam3d_body", "flow_soma"),
+    "soma_x": ("common", "sam3d_body", "flow_soma"),
     "exmr": ("common", "sam3d_body", "hamer", "exmr"),
     "gvhmr": ("common", "hamer", "gvhmr"),
     "gvhmr-core": ("common", "gvhmr"),
     "gui": (),
     "sam31": ("sam31",),
+    "mose3": ("mose3",),
+    "gemx": ("gemx",),
+    "prompthmr": ("prompthmr",),
+    "phmr": ("prompthmr",),
+    "mamma": ("mamma",),
+    "vidihand2": ("vidihand2",),
     "sambody4d": ("sambody4d",),
 }
 
@@ -62,6 +78,15 @@ WEIGHT_PACK_KEYS: dict[str, tuple[str, ...]] = {
     "sam3d_body": ("flow_sam", "flow_sam_config", "flow_mhr"),
     "hamer": ("hand_hamer", "hand_config", "hand_mean", "hand_detector", "mano_right"),
     "flow": ("flowhmr", "flow_config", "flow_metadata", "smplh", "flow_vggt"),
+    "flow_soma": (
+        "flowhmr",
+        "flow_config",
+        "flow_metadata",
+        "flow_vggt",
+        "gemx_soma_neutral",
+        "gemx_soma_rig",
+    ),
+    "vggt_commercial": ("flow_vggt_commercial",),
     "exmr": ("exmr", "exmr_config", "exmr_sapiens", "smplx"),
     "gvhmr": (
         "gvhmr",
@@ -75,6 +100,47 @@ WEIGHT_PACK_KEYS: dict[str, tuple[str, ...]] = {
         "pva",
     ),
     "sam31": ("sam31_people",),
+    "mose3": ("mose3", "mose3_config"),
+    "gemx": (
+        "gemx_pose",
+        "gemx_observations",
+        "gemx_motion",
+        "gemx_stats",
+        "gemx_soma_neutral",
+        "gemx_soma_rig",
+        "gemx_soma_transforms",
+        "gemx_soma_correctives",
+        "gemx_detector",
+    ),
+    "prompthmr": (
+        "smplx",
+        "phmr_checkpoint",
+        "phmr_config",
+        "phmr_video",
+        "phmr_video_config",
+        "phmr_keypoint_rcnn_5ad38f",
+        "phmr_sam2_hiera_tiny",
+        "phmr_J_regressor_h36m",
+        "phmr_smpl_mean_params",
+        "phmr_smplx2smpl_joints",
+        "phmr_smplx2smpl",
+        "phmr_camcalib_sa_biased_l2",
+        "phmr_vitpose_h_coco_25",
+        "phmr_droidcalib",
+        "phmr_metric3d",
+    ),
+    "mamma": (
+        "mamma",
+        "mamma_vertices",
+        "mamma_body",
+        "mamma_sam2",
+        "mamma_yolo",
+        "mamma_clip",
+        "mamma_body_male",
+        "mamma_body_female",
+        "pear_geocalib",
+    ),
+    "vidihand2": ("vidihand2_vdm", "vidihand2_projector"),
 }
 
 # SAM-Body4D relative paths under <models>/sambody4d/
@@ -119,7 +185,12 @@ def needed_runtime_modules(algos: list[str], *, with_blender: bool = False) -> l
     return ordered
 
 
-def needed_weight_packs(algos: list[str], *, with_hamer: bool = False) -> list[str]:
+def needed_weight_packs(
+    algos: list[str],
+    *,
+    with_hamer: bool = False,
+    with_vggt_commercial: bool = False,
+) -> list[str]:
     ordered: list[str] = []
     for a in algos:
         for pack in ALGO_WEIGHT_PACKS[a]:
@@ -127,6 +198,8 @@ def needed_weight_packs(algos: list[str], *, with_hamer: bool = False) -> list[s
                 ordered.append(pack)
     if with_hamer and "hamer" not in ordered:
         ordered.append("hamer")
+    if with_vggt_commercial and "vggt_commercial" not in ordered:
+        ordered.append("vggt_commercial")
     return ordered
 
 
@@ -182,6 +255,23 @@ def module_hash(module: str) -> str:
         parts.append(_lock_group_bytes("htd"))
     elif module == "sam31":
         parts.append(_file_bytes(ROOT / "tools/setup_sam31.py"))
+    elif module == "mose3":
+        parts.append(_file_bytes(ROOT / "tools/setup_mose3.py"))
+    elif module == "gemx":
+        parts.append(_file_bytes(ROOT / "tools/setup_gemx.py"))
+        parts.append(_file_bytes(ROOT / "installer/gemx-runtime-lock.json"))
+        parts.append(_file_bytes(ROOT / "mocap/gemx_runtime.py"))
+    elif module == "prompthmr":
+        parts.append(_file_bytes(ROOT / "tools/setup_prompthmr.py"))
+        parts.append(_file_bytes(ROOT / "installer/prompthmr-runtime-lock.json"))
+        parts.append(_file_bytes(ROOT / "mocap/prompthmr_runtime.py"))
+    elif module == "mamma":
+        parts.append(_file_bytes(ROOT / "tools/setup_mamma.py"))
+        parts.append(_file_bytes(ROOT / "installer/mamma-runtime-lock.json"))
+        parts.append(_file_bytes(ROOT / "mocap/mamma_runtime.py"))
+    elif module == "vidihand2":
+        parts.append(_file_bytes(ROOT / "tools/setup_vidihand2.py"))
+        parts.append(_file_bytes(ROOT / "mocap/first_person/runtime.py"))
     elif module == "sambody4d":
         parts.append(_file_bytes(ROOT / "tools/setup_sambody4d.py"))
         parts.append(_file_bytes(ROOT / "mocap/sambody4d_runtime.py"))
@@ -217,6 +307,16 @@ def module_paths(module: str) -> list[str]:
         cands = ["runtime_hand", "runtime_htd"]
     elif module == "sam31":
         cands = ["runtime_sam31", ".setup/sam31-runtime.json", ".setup/sam31"]
+    elif module == "mose3":
+        cands = ["third_party/MoSE3"]
+    elif module == "gemx":
+        cands = ["runtime_gemx", ".setup/gemx-runtime.json"]
+    elif module == "prompthmr":
+        cands = ["runtime_prompthmr", ".setup/prompthmr-runtime.json", ".setup/prompthmr-camera-runtime.json"]
+    elif module == "mamma":
+        cands = ["runtime_mamma", ".setup/mamma-runtime.json"]
+    elif module == "vidihand2":
+        cands = [".setup/vidihand2-source"]
     elif module == "sambody4d":
         cands = ["runtime_sambody4d", "third_party/sam-body4d", ".setup/sambody4d", ".setup/sambody4d-runtime.json"]
     elif module == "blender":
@@ -241,6 +341,17 @@ def module_present_locally(module: str) -> bool:
         return (ROOT / "runtime_hand").is_dir() and (ROOT / "runtime_htd").is_dir()
     if module == "sam31":
         return (ROOT / "runtime_sam31").is_dir()
+    if module == "mose3":
+        return (ROOT / "third_party/MoSE3/mose3/models/mose3.py").is_file()
+    if module == "gemx":
+        return (ROOT / "runtime_gemx").is_dir() and (ROOT / ".setup/gemx-runtime.json").is_file()
+    if module == "prompthmr":
+        return (ROOT / "runtime_prompthmr").is_dir() and (ROOT / ".setup/prompthmr-runtime.json").is_file()
+    if module == "mamma":
+        return (ROOT / "runtime_mamma").is_dir() and (ROOT / ".setup/mamma-runtime.json").is_file()
+    if module == "vidihand2":
+        src_root = ROOT / ".setup/vidihand2-source"
+        return src_root.is_dir() and any(p.is_dir() for p in src_root.iterdir())
     if module == "sambody4d":
         return (ROOT / "runtime_sambody4d/bin/python").exists() and (ROOT / "third_party/sam-body4d").is_dir()
     if module == "blender":
@@ -438,7 +549,11 @@ def cmd_plan(args: argparse.Namespace) -> int:
     weights_dir = drive_root / "weights"
 
     rt_mods = needed_runtime_modules(algos, with_blender=args.with_blender)
-    wt_packs = needed_weight_packs(algos, with_hamer=args.with_hamer)
+    wt_packs = needed_weight_packs(
+        algos,
+        with_hamer=args.with_hamer,
+        with_vggt_commercial=args.with_vggt_commercial,
+    )
 
     rt_rows = []
     for mod in rt_mods:
@@ -523,6 +638,24 @@ def cmd_pack_runtime(args: argparse.Namespace) -> int:
     return 0
 
 
+def _repair_module_venvs(module: str) -> None:
+    if module == "shared":
+        repair_venv_symlinks(ROOT / "runtime")
+    elif module == "exmr":
+        repair_venv_symlinks(ROOT / "runtime_exmr")
+    elif module == "sambody4d":
+        repair_venv_symlinks(ROOT / "runtime_sambody4d")
+    elif module in ("gemx", "prompthmr", "mamma"):
+        parent = ROOT / f"runtime_{module}"
+        if not parent.is_dir():
+            return
+        if (parent / "pyvenv.cfg").is_file():
+            repair_venv_symlinks(parent)
+        for child in sorted(parent.iterdir()):
+            if child.is_dir() and (child / "pyvenv.cfg").is_file():
+                repair_venv_symlinks(child)
+
+
 def cmd_restore_runtime(args: argparse.Namespace) -> int:
     algos = parse_algos(args.algo)
     drive_root = Path(args.drive_root).expanduser().resolve()
@@ -541,12 +674,7 @@ def cmd_restore_runtime(args: argparse.Namespace) -> int:
             continue
         print(f"[colab_sync] Restoring '{mod}' from {archive.name} ...", flush=True)
         _extract_archive(archive, ROOT)
-        if mod == "shared":
-            repair_venv_symlinks(ROOT / "runtime")
-        elif mod == "exmr":
-            repair_venv_symlinks(ROOT / "runtime_exmr")
-        elif mod == "sambody4d":
-            repair_venv_symlinks(ROOT / "runtime_sambody4d")
+        _repair_module_venvs(mod)
         print(f"[colab_sync] Restored '{mod}'.", flush=True)
 
     if missing:
@@ -561,7 +689,11 @@ def cmd_pack_weights(args: argparse.Namespace) -> int:
     weights_dir = drive_root / "weights"
     data_root = Path(args.data_root).expanduser().resolve()
     models_dir = _models_dir(data_root)
-    packs = needed_weight_packs(algos, with_hamer=args.with_hamer)
+    packs = needed_weight_packs(
+        algos,
+        with_hamer=args.with_hamer,
+        with_vggt_commercial=args.with_vggt_commercial,
+    )
 
     written = 0
     for pack in packs:
@@ -584,11 +716,25 @@ def cmd_pack_weights(args: argparse.Namespace) -> int:
     return 0
 
 
-def _repair_local_receipts(algos: list[str], data_root: Path, *, with_hamer: bool = False) -> tuple[list[str], list[str]]:
+def _repair_local_receipts(
+    algos: list[str],
+    data_root: Path,
+    *,
+    with_hamer: bool = False,
+    with_vggt_commercial: bool = False,
+) -> tuple[list[str], list[str]]:
     """Verify synced weights; if a local file exists without valid receipt, register it in-place (zero copy)."""
     os.environ["RGB_MOCAP_DATA"] = str(data_root.resolve())
     # Reload mocap.paths/models against target data_root via subprocess if already imported, or direct import
-    packs = [p for p in needed_weight_packs(algos, with_hamer=with_hamer) if p != "sambody4d"]
+    packs = [
+        p
+        for p in needed_weight_packs(
+            algos,
+            with_hamer=with_hamer,
+            with_vggt_commercial=with_vggt_commercial,
+        )
+        if p != "sambody4d"
+    ]
     keys: list[str] = []
     for p in packs:
         for k in WEIGHT_PACK_KEYS[p]:
@@ -654,7 +800,11 @@ def cmd_sync_weights(args: argparse.Namespace) -> int:
     data_root = Path(args.data_root).expanduser().resolve()
     models_dir = _models_dir(data_root)
     models_dir.mkdir(parents=True, exist_ok=True)
-    packs = needed_weight_packs(algos, with_hamer=args.with_hamer)
+    packs = needed_weight_packs(
+        algos,
+        with_hamer=args.with_hamer,
+        with_vggt_commercial=args.with_vggt_commercial,
+    )
 
     missing_archives: list[str] = []
     for pack in packs:
@@ -677,16 +827,22 @@ def cmd_sync_weights(args: argparse.Namespace) -> int:
         _extract_archive(arch, models_dir)
         marker.write_text(json.dumps(sig, indent=2) + "\n", encoding="utf-8")
 
-    ready_keys, missing_keys = _repair_local_receipts(algos, data_root, with_hamer=args.with_hamer)
+    ready_keys, missing_keys = _repair_local_receipts(
+        algos,
+        data_root,
+        with_hamer=args.with_hamer,
+        with_vggt_commercial=args.with_vggt_commercial,
+    )
     if ready_keys or missing_keys:
         print(f"[colab_sync] Local models READY: {len(ready_keys)}/{len(ready_keys) + len(missing_keys)}", flush=True)
         if missing_keys:
             print(f"[colab_sync] Still MISSING: {', '.join(missing_keys)}", flush=True)
     if missing_archives:
+        tip_extra = " --with-vggt-commercial" if args.with_vggt_commercial else ""
         print(
             f"[colab_sync] Tip: missing weight tar(s) on Drive ({', '.join(missing_archives)}). "
             "Pack them once from a machine with weights via:\n"
-            f"  python3 tools/colab_sync.py pack-weights --algo {','.join(algos)} --drive-root {drive_root}",
+            f"  python3 tools/colab_sync.py pack-weights --algo {','.join(algos)}{tip_extra} --drive-root {drive_root}",
             flush=True,
         )
     return 0
@@ -722,10 +878,24 @@ def build_parser() -> argparse.ArgumentParser:
     sub = p.add_subparsers(dest="command", required=True)
 
     def add_common(sp: argparse.ArgumentParser) -> None:
-        sp.add_argument("--algo", action="append", default=None, help="Algorithm(s): flow, exmr, gvhmr, gvhmr-core, sam31, sambody4d, gui, all (comma-separated or repeatable).")
+        sp.add_argument(
+            "--algo",
+            action="append",
+            default=None,
+            help=(
+                "Algorithm(s): flow, flow_soma (soma_x), exmr, gvhmr, gvhmr-core, sam31, "
+                "mose3, gemx, prompthmr (phmr), mamma, vidihand2, sambody4d, gui, all "
+                "(comma-separated or repeatable)."
+            ),
+        )
         sp.add_argument("--drive-root", required=True, help="Google Drive root folder (e.g. /content/drive/MyDrive/RGBMocap).")
         sp.add_argument("--with-blender", action="store_true", help="Include Blender 4.5 runtime archive (needed for .blend export / retarget).")
         sp.add_argument("--with-hamer", action="store_true", help="Include optional HaMeR weight pack (e.g. FlowHMR finger refinement).")
+        sp.add_argument(
+            "--with-vggt-commercial",
+            action="store_true",
+            help="Include optional FlowHMR VGGT-Commercial weight pack.",
+        )
 
     p_plan = sub.add_parser("plan", help="Show exact single-file cache & weight sync plan.")
     add_common(p_plan)

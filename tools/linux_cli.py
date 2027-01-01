@@ -57,6 +57,42 @@ MODEL_GROUP_ALIASES = {
     "all": "all",
 }
 
+UPSTREAM_SUBCOMMANDS = (
+    "check",
+    "reconstruct",
+    "correct",
+    "contacts",
+    "face",
+    "character",
+    "export",
+    "project",
+    "prepare-preview",
+    "preview",
+    "reference-fbx",
+    "stream",
+    "batch",
+    "open",
+)
+
+
+def _resolve_upstream_passthrough(argv: list[str]) -> list[str] | None:
+    """Return cli_boot.py argv for upstream subcommands or 'upstream <args...>', else None."""
+    if not argv:
+        return None
+    if argv[0] == "upstream":
+        return list(argv[1:])
+    if argv[0] in UPSTREAM_SUBCOMMANDS:
+        return list(argv)
+    return None
+
+
+def _exec_upstream_cli(upstream_args: list[str]) -> None:
+    """Replace the current process with cli_boot.py so upstream CLI handles invocation directly."""
+    py_bin = ROOT / "runtime/bin/python"
+    runner = str(py_bin) if py_bin.is_file() else sys.executable
+    cmd = [runner, "-I", "-X", "utf8", str(ROOT / "cli_boot.py"), *upstream_args]
+    os.execv(runner, cmd)
+
 
 def _activate_shared(*, allow_uninstalled: bool = False) -> dict | None:
     from mocap.runtime_registry import activate
@@ -205,6 +241,77 @@ def _check_binary_version(exe_path: str, args: list[str], timeout: float = 15.0)
         return True, first_line
     except Exception as exc:
         return False, str(exc)
+
+
+def _collect_disk_headroom(*, threshold_gib: float = 20.0) -> dict:
+    """Report free GiB on ROOT and RGB_MOCAP_DATA with warnings when below threshold_gib."""
+    data_root_path = Path(os.environ.get("RGB_MOCAP_DATA", ROOT)).expanduser().resolve()
+    root_resolved = ROOT.resolve()
+    root_disk = shutil.disk_usage(root_resolved)
+    data_probe = data_root_path if data_root_path.exists() else next(
+        (parent for parent in data_root_path.parents if parent.exists()),
+        root_resolved,
+    )
+    data_disk = shutil.disk_usage(data_probe)
+    root_free_gib = round(root_disk.free / GIB, 2)
+    root_total_gib = round(root_disk.total / GIB, 2)
+    data_free_gib = round(data_disk.free / GIB, 2)
+    data_total_gib = round(data_disk.total / GIB, 2)
+    warnings: list[str] = []
+    if root_free_gib < threshold_gib:
+        warnings.append(
+            f"Low disk headroom on repo root ({root_resolved}): {root_free_gib:.2f} GiB free (< {threshold_gib:.0f} GiB)"
+        )
+    if data_free_gib < threshold_gib and data_probe != root_resolved:
+        warnings.append(
+            f"Low disk headroom on RGB_MOCAP_DATA ({data_root_path}): {data_free_gib:.2f} GiB free (< {threshold_gib:.0f} GiB)"
+        )
+    return {
+        "threshold_gib": threshold_gib,
+        "root": {
+            "path": str(root_resolved),
+            "free_gib": root_free_gib,
+            "total_gib": root_total_gib,
+            "low": root_free_gib < threshold_gib,
+        },
+        "data_root": {
+            "path": str(data_root_path),
+            "probe_path": str(data_probe),
+            "free_gib": data_free_gib,
+            "total_gib": data_total_gib,
+            "low": data_free_gib < threshold_gib,
+        },
+        "warnings": warnings,
+    }
+
+
+def _detect_remote_gui() -> dict:
+    """Detect installed remote desktop / web kiosk binaries and optional GPU render diagnostics."""
+    bins = {
+        "kasmvnc": shutil.which("kasmvnc") or shutil.which("kasmvncserver") or shutil.which("Xvnc"),
+        "selkies": shutil.which("selkies"),
+        "selkies-gstreamer": shutil.which("selkies-gstreamer"),
+        "openbox": shutil.which("openbox"),
+        "Xtigervnc": shutil.which("Xtigervnc"),
+        "websockify": shutil.which("websockify"),
+    }
+    try:
+        from tools.web_kiosk_config import diagnose_gpu_rendering
+    except ImportError:
+        gpu_rendering: dict = {"available": False, "note": "diagnose_gpu_rendering unavailable"}
+    except Exception as exc:
+        gpu_rendering = {"available": False, "error": str(exc)}
+    else:
+        try:
+            diag = diagnose_gpu_rendering()
+            gpu_rendering = diag if isinstance(diag, dict) else {"available": True, "result": diag}
+        except Exception as exc:
+            gpu_rendering = {"available": False, "error": str(exc)}
+    return {
+        "tools": {name: bool(path) for name, path in bins.items()},
+        "paths": bins,
+        "gpu_rendering": gpu_rendering,
+    }
 
 
 def cmd_doctor(args: argparse.Namespace) -> int:
@@ -568,6 +675,8 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     except Exception as exc:
         models_summary = {"error": str(exc)}
     report["models"] = models_summary
+    report["disk"] = _collect_disk_headroom()
+    report["remote_gui"] = _detect_remote_gui()
 
     overall_ok = len(core_failures) == 0
     report["ok"] = overall_ok
@@ -593,11 +702,32 @@ def cmd_doctor(args: argparse.Namespace) -> int:
         f"[INFO] Resources   : RAM {sys_info['ram_available_gib']}/{sys_info['ram_total_gib']} GiB avail | "
         f"Disk {sys_info['disk_free_gib']}/{sys_info['disk_total_gib']} GiB free"
     )
+    disk_info = report["disk"]
+    disk_lvl = "[WARN]" if disk_info["warnings"] else "[INFO]"
+    print(
+        f"{disk_lvl} Disk Space  : ROOT={disk_info['root']['free_gib']:.2f} GiB free ({disk_info['root']['path']}) | "
+        f"DATA={disk_info['data_root']['free_gib']:.2f} GiB free ({disk_info['data_root']['path']})"
+    )
+    for w in disk_info["warnings"]:
+        print(f"[WARN] Disk Warning: {w}")
     disp = sys_info["display"]
     print(
         f"[INFO] Display     : DISPLAY={disp['DISPLAY'] or '-'} | WAYLAND={disp['WAYLAND_DISPLAY'] or '-'} | "
         f"xvfb-run={'yes' if disp['xvfb_run'] else 'no'}"
     )
+    rgui = report["remote_gui"]
+    rgui_tools = ", ".join(
+        f"{name}={'yes' if present else 'no'}"
+        for name, present in rgui["tools"].items()
+    )
+    print(f"[INFO] Remote GUI  : {rgui_tools}")
+    gpu_ren = rgui.get("gpu_rendering") or {}
+    if gpu_ren.get("available") is False and gpu_ren.get("note"):
+        print(f"[INFO] GPU Render  : {gpu_ren['note']}")
+    elif gpu_ren.get("error"):
+        print(f"[WARN] GPU Render  : {gpu_ren['error']}")
+    elif gpu_ren:
+        print(f"[INFO] GPU Render  : {json.dumps(gpu_ren, ensure_ascii=False)}")
 
     print("\n--- Core Runtimes & Native Components ---")
     gpu = report["gpu"]
@@ -1332,11 +1462,42 @@ def cmd_sambody4d(args: argparse.Namespace) -> int:
     if getattr(args, "selftest", False):
         return cmd_sambody4d_selftest(args)
 
+    from_dir = getattr(args, "from_dir", None)
+    to_project = getattr(args, "to_project", None)
+    overwrite = bool(getattr(args, "overwrite", False))
+    tracks_arg = getattr(args, "track", None)
+
+    if to_project and from_dir:
+        from tools.sambody4d_to_project import convert_sambody4d_to_project
+
+        track_id = tracks_arg[0] if tracks_arg else None
+        result = convert_sambody4d_to_project(
+            from_dir,
+            to_project,
+            track_id=track_id,
+            video_path=getattr(args, "video", None),
+            fps=None,
+            overwrite=overwrite,
+        )
+        if getattr(args, "json", False):
+            print(json.dumps(result, indent=2, ensure_ascii=False))
+        else:
+            print("\n=== SAM-Body4D Converted to RGB MoCap Project ===")
+            print(f"  Source Dir     : {from_dir}")
+            print(f"  Output Project : {to_project}")
+            if isinstance(result, dict):
+                for key, val in result.items():
+                    print(f"  {key:<14} : {val}")
+        return 0
+
+    if to_project and not getattr(args, "video", None):
+        print("Error: --to-project requires --from-dir <DIR> or --video <FILE>.", file=sys.stderr)
+        return 2
+
     from mocap.sambody4d_mhr2smpl import export_sambody4d_smpl, mhr2smpl_ready
     from mocap.sambody4d_pipeline import run_sambody4d
     from mocap.sambody4d_runtime import format_missing_gated_instructions, status as sambody4d_status
 
-    from_dir = getattr(args, "from_dir", None)
     want_bvh = bool(getattr(args, "export_bvh", False))
     want_fbx = bool(getattr(args, "export_fbx", False))
     want_smpl = bool(getattr(args, "export_smpl", False)) or want_bvh or want_fbx
@@ -1347,7 +1508,7 @@ def cmd_sambody4d(args: argparse.Namespace) -> int:
             export_dir=getattr(args, "export_dir", None),
             write_bvh_file=want_bvh,
             write_fbx_file=want_fbx,
-            tracks=getattr(args, "track", None),
+            tracks=tracks_arg,
             ckpt_root=getattr(args, "ckpt_root", None),
             root=ROOT,
         )
@@ -1417,11 +1578,253 @@ def cmd_sambody4d(args: argparse.Namespace) -> int:
             export_dir=getattr(args, "export_dir", None),
             write_bvh_file=want_bvh,
             write_fbx_file=want_fbx,
-            tracks=getattr(args, "track", None),
+            tracks=tracks_arg,
             ckpt_root=getattr(args, "ckpt_root", None),
             root=ROOT,
         )
         _print_sambody4d_smpl_export(exp)
+
+    if to_project:
+        from tools.sambody4d_to_project import convert_sambody4d_to_project
+
+        track_id = tracks_arg[0] if tracks_arg else None
+        result = convert_sambody4d_to_project(
+            summary["output_dir"],
+            to_project,
+            track_id=track_id,
+            video_path=args.video,
+            fps=None,
+            overwrite=overwrite,
+        )
+        if getattr(args, "json", False):
+            print(json.dumps(result, indent=2, ensure_ascii=False))
+        else:
+            print("\n=== SAM-Body4D Converted to RGB MoCap Project ===")
+            print(f"  Source Dir     : {summary['output_dir']}")
+            print(f"  Output Project : {to_project}")
+    return 0
+
+
+def _should_use_upstream_cli(args: argparse.Namespace) -> bool:
+    """Return True when `run` requests features implemented via the upstream cli_boot.py pipeline."""
+    return bool(
+        args.model == "gemx"
+        or getattr(args, "body_model", "smplh") == "soma_x"
+        or getattr(args, "camera_model", None) == "vggt_commercial"
+        or getattr(args, "body_contact", False)
+        or getattr(args, "hand_floor_guard", False)
+        or getattr(args, "knee_pin", False)
+        or getattr(args, "stay_in_place", False)
+        or getattr(args, "finger_smoothing", False)
+    )
+
+
+def _append_correction_option_flags(cmd: list[str], args: argparse.Namespace) -> None:
+    if getattr(args, "hand_lock", False):
+        cmd.append("--hand-lock")
+    if getattr(args, "body_contact", False):
+        cmd.append("--body-contact")
+    if getattr(args, "hand_floor_guard", False):
+        cmd.append("--hand-floor-guard")
+    if getattr(args, "knee_pin", False):
+        cmd.append("--knee-pin")
+    if getattr(args, "stay_in_place", False):
+        cmd.append("--stay-in-place")
+    if getattr(args, "finger_smoothing", False):
+        cmd.append("--finger-smoothing")
+
+
+def _build_upstream_run_commands(
+    args: argparse.Namespace,
+    *,
+    video_path: Path,
+    project_dir: Path | None = None,
+) -> list[tuple[str, list[str]]]:
+    """Build ordered (step_name, cli_boot_args) pairs for upstream reconstruct -> correct -> export."""
+    motion_tool = (
+        "flowhmr"
+        if args.model in ("flow", "flowhmr")
+        else ("prompthmr" if args.model in ("phmr", "prompthmr") else args.model)
+    )
+    body_model = getattr(args, "body_model", "smplh") or "smplh"
+    camera_model = getattr(args, "camera_model", None)
+    body_flags = ["--body-model", "soma_x"] if (motion_tool == "flowhmr" and body_model == "soma_x") else []
+    compute_mode = "low_memory" if args.resource_mode in ("low_vram", "low_memory") else "auto"
+
+    rec = ["reconstruct", str(video_path), "--model", motion_tool]
+    if project_dir is not None:
+        rec.extend(["--project", str(project_dir)])
+    if args.start is not None:
+        rec.extend(["--start", str(args.start)])
+    if args.end is not None:
+        rec.extend(["--end", str(args.end)])
+
+    if motion_tool == "flowhmr":
+        rec.extend(body_flags)
+        if camera_model:
+            rec.extend(["--camera-model", camera_model])
+        rec.extend(["--camera", "moving" if args.moving_camera else "static"])
+        if getattr(args, "no_hamer", False):
+            rec.append("--no-hamer")
+    elif motion_tool in ("exmr", "prompthmr"):
+        rec.extend(["--camera", "moving" if args.moving_camera else "static"])
+    elif motion_tool == "gvhmr":
+        rec.extend(["--camera", "static"])
+        if args.htd_refine:
+            rec.append("--htd")
+        if args.footmr:
+            rec.append("--footmr")
+        if args.handflow:
+            rec.append("--handflow")
+    elif motion_tool == "gemx":
+        rec.extend(["--gemx-smoothing", str(getattr(args, "gemx_smoothing", "off") or "off")])
+
+    if motion_tool == "prompthmr":
+        if args.people is not None:
+            rec.extend(["--people", str(args.people)])
+        if args.no_interaction:
+            rec.append("--no-interaction")
+
+    rec.extend(["--compute", compute_mode])
+
+    has_extra_correction = any(
+        bool(getattr(args, flag, False))
+        for flag in ("body_contact", "hand_floor_guard", "knee_pin", "stay_in_place", "finger_smoothing")
+    )
+    if args.correct_contacts:
+        rec.append("--no-correction")
+    elif has_extra_correction:
+        rec.append("--correction")
+        _append_correction_option_flags(rec, args)
+    else:
+        rec.append("--no-correction")
+    rec.append("--json")
+
+    steps: list[tuple[str, list[str]]] = [("reconstruct", rec)]
+
+    target_project = str(project_dir) if project_dir is not None else "{PROJECT}"
+    if args.correct_contacts:
+        cor = [
+            "correct",
+            target_project,
+            "--model",
+            motion_tool,
+            *body_flags,
+            "--preset",
+            str(args.correction_preset),
+            "--mode",
+            str(args.correction_mode),
+            "--foot-lock",
+            "--compute",
+            compute_mode,
+        ]
+        if args.floor is None:
+            cor.append("--auto-floor")
+        else:
+            cor.extend(["--floor", str(args.floor)])
+        _append_correction_option_flags(cor, args)
+        cor.append("--json")
+        steps.append(("correct", cor))
+
+    if args.export_fbx is not None:
+        fbx_target = Path(args.export_fbx).expanduser().resolve()
+        fbx_cmd = ["export", target_project, "--model", motion_tool, *body_flags, "--format", "fbx", "--output", str(fbx_target)]
+        if args.force:
+            fbx_cmd.append("--overwrite")
+        fbx_cmd.append("--json")
+        steps.append(("export_fbx", fbx_cmd))
+
+    if args.export_bvh is not None:
+        bvh_target = Path(args.export_bvh).expanduser().resolve()
+        bvh_profile = "biped" if args.bvh_preset in ("max_biped", "biped") else "generic"
+        bvh_cmd = [
+            "export",
+            target_project,
+            "--model",
+            motion_tool,
+            *body_flags,
+            "--format",
+            "bvh",
+            "--bvh-profile",
+            bvh_profile,
+            "--output",
+            str(bvh_target),
+        ]
+        if args.force:
+            bvh_cmd.append("--overwrite")
+        bvh_cmd.append("--json")
+        steps.append(("export_bvh", bvh_cmd))
+
+    if args.export_blend is not None:
+        blend_target = Path(args.export_blend).expanduser().resolve()
+        blend_cmd = [
+            "export",
+            target_project,
+            "--model",
+            motion_tool,
+            *body_flags,
+            "--format",
+            "blend",
+            "--output",
+            str(blend_target),
+            "--json",
+        ]
+        steps.append(("export_blend", blend_cmd))
+
+    return steps
+
+
+def _run_via_upstream_cli(args: argparse.Namespace) -> int:
+    video_path = Path(args.video).expanduser().resolve()
+    project_arg = Path(args.project).expanduser().resolve() if args.project else None
+    py_bin = ROOT / "runtime/bin/python"
+    runner = str(py_bin) if py_bin.is_file() else sys.executable
+    steps = _build_upstream_run_commands(args, video_path=video_path, project_dir=project_arg)
+    resolved_project = str(project_arg) if project_arg is not None else None
+    started = time.monotonic()
+
+    for step_name, step_args in steps:
+        actual_args = [
+            resolved_project if (tok == "{PROJECT}" and resolved_project) else tok
+            for tok in step_args
+        ]
+        if "{PROJECT}" in actual_args:
+            print(f"Error: upstream step '{step_name}' missing project directory from reconstruct.", file=sys.stderr)
+            return 1
+        print(f"\n>>> Upstream CLI [{step_name}] cli_boot.py {' '.join(actual_args)}", flush=True)
+        proc = subprocess.run(
+            [runner, "-I", "-X", "utf8", str(ROOT / "cli_boot.py"), *actual_args],
+            cwd=str(ROOT),
+            stdout=subprocess.PIPE,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+        )
+        stdout_text = proc.stdout or ""
+        payload: dict | None = None
+        for line in reversed(stdout_text.splitlines()):
+            s = line.strip()
+            if s.startswith("{") and s.endswith("}"):
+                try:
+                    parsed = json.loads(s)
+                except ValueError:
+                    continue
+                if isinstance(parsed, dict):
+                    payload = parsed
+                    break
+        if proc.returncode != 0:
+            if stdout_text.strip():
+                print(stdout_text.strip(), file=sys.stderr)
+            return int(proc.returncode or 1)
+        if step_name == "reconstruct" and payload is not None:
+            resolved_project = payload.get("workspace") or payload.get("project") or resolved_project
+        if payload is not None:
+            print(f"<<< Upstream CLI [{step_name}] ok: {json.dumps(payload, ensure_ascii=False)}", flush=True)
+
+    elapsed = time.monotonic() - started
+    print(f"\n=== Upstream Headless Pipeline Complete ({elapsed:.2f}s) ===")
+    if resolved_project:
+        print(f"  Project Dir    : {resolved_project}")
     return 0
 
 
@@ -1449,6 +1852,9 @@ def cmd_run(args: argparse.Namespace) -> int:
         if out_val is not None and Path(out_val).suffix.lower() != ext:
             print(f"Error: {flag_name} destination must end with '{ext}': {out_val}", file=sys.stderr)
             return 2
+
+    if _should_use_upstream_cli(args):
+        return _run_via_upstream_cli(args)
 
     motion_tool = (
         "flowhmr"
@@ -1821,9 +2227,16 @@ def cmd_run(args: argparse.Namespace) -> int:
 
 
 def build_parser() -> argparse.ArgumentParser:
+    epilog = (
+        "Unified upstream CLI subcommands (routed directly to cli_boot.py):\n"
+        f"  {', '.join(UPSTREAM_SUBCOMMANDS)}\n"
+        "  upstream <args...>    Explicit passthrough to cli_boot.py\n"
+    )
     parser = argparse.ArgumentParser(
         prog="rgbmocap-cli.sh",
         description="RGB MoCap Headless Linux CLI: diagnostics, model weights, and end-to-end 3D motion capture.",
+        epilog=epilog,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     sub = parser.add_subparsers(dest="command", required=True)
 
@@ -1878,17 +2291,36 @@ def build_parser() -> argparse.ArgumentParser:
     p_run.add_argument("--video", required=True, help="Input video file path.")
     p_run.add_argument(
         "--model",
-        choices=["exmr", "gvhmr", "flow", "flowhmr", "prompthmr", "phmr", "sambody4d"],
+        choices=["exmr", "gvhmr", "flow", "flowhmr", "gemx", "prompthmr", "phmr", "sambody4d"],
         default="exmr",
-        help="Motion reconstruction model (default: exmr; 'flow' -> 'flowhmr', 'phmr' -> 'prompthmr', 'sambody4d' -> SAM-Body4D).",
+        help="Motion reconstruction model (default: exmr; 'flow' -> 'flowhmr', 'phmr' -> 'prompthmr', 'gemx' -> GEM-X, 'sambody4d' -> SAM-Body4D).",
     )
+    p_run.add_argument(
+        "--body-model",
+        choices=["smplh", "soma_x"],
+        default="smplh",
+        help="(FlowHMR) Body backend: smplh (default) or experimental soma_x.",
+    )
+    p_run.add_argument(
+        "--camera-model",
+        choices=["vggt_omega", "vggt_commercial"],
+        default=None,
+        help="(FlowHMR) Moving-camera estimator: vggt_omega or vggt_commercial.",
+    )
+    p_run.add_argument(
+        "--gemx-smoothing",
+        choices=["off", "weak", "normal", "strong"],
+        default="off",
+        help="(GEM-X) Optional body motion smoothing preset (default: off).",
+    )
+    p_run.add_argument("--no-hamer", action="store_true", help="(FlowHMR) Disable HaMeR finger refinement.")
     p_run.add_argument("--start", type=float, default=0.0, help="Trim start time in seconds (default: 0.0).")
     p_run.add_argument("--end", type=float, default=None, help="Trim end time in seconds (default: end of video).")
     p_run.add_argument("--project", default=None, help="Workspace/project directory (default: projects/<auto>).")
     p_run.add_argument(
         "--moving-camera",
         action="store_true",
-        help="Enable moving-camera estimation (SimpleVO for ExMR, VGGT-Omega for FlowHMR, DroidCalib/Metric3D for PromptHMR).",
+        help="Enable moving-camera estimation (SimpleVO for ExMR, VGGT-Omega/VGGT-Commercial for FlowHMR, DroidCalib/Metric3D for PromptHMR).",
     )
     p_run.add_argument(
         "--people",
@@ -1925,6 +2357,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="Ground mode when --correct-contacts is enabled (default: flat).",
     )
     p_run.add_argument("--hand-lock", action="store_true", help="Also lock supporting hand contacts during correction.")
+    p_run.add_argument("--body-contact", action="store_true", help="Enable Body Contact correction in flat-ground mode (routes via cli_boot.py).")
+    p_run.add_argument("--hand-floor-guard", action="store_true", help="Enable Hand Floor Guard with --body-contact (routes via cli_boot.py).")
+    p_run.add_argument("--knee-pin", action="store_true", help="Enable experimental Knee Pin with --body-contact (routes via cli_boot.py).")
+    p_run.add_argument("--stay-in-place", action="store_true", help="Enable experimental Stay in Place root correction (routes via cli_boot.py).")
+    p_run.add_argument("--finger-smoothing", action="store_true", help="Enable SMPL-X finger smoothing on corrected ExMR/MAMMA/GVHMR+HandFlow (routes via cli_boot.py).")
     p_run.add_argument("--floor", type=float, default=None, help="Manual world Y floor height in meters (default: auto).")
     p_run.add_argument("--htd-refine", action="store_true", help="(GVHMR only) Enable PVA-Net + HTD temporal refinement.")
     p_run.add_argument("--footmr", action="store_true", help="(GVHMR only) Enable FootMR ankle refinement.")
@@ -1961,6 +2398,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_sb.add_argument("--ckpt-root", default=None, help="Override SAM-Body4D checkpoint root directory.")
     p_sb.add_argument("--export-blend", default=None, metavar="OUT.blend", help="Export animated .ply sequence to headless Blender .blend.")
     p_sb.add_argument("--from-dir", default=None, metavar="DIR", help="Post-process an existing SAM-Body4D output directory without re-running inference.")
+    p_sb.add_argument("--to-project", default=None, metavar="DIR", help="Convert SAM-Body4D output into an RGB MoCap project directory.")
+    p_sb.add_argument("--overwrite", action="store_true", help="With --to-project, overwrite an existing output project directory.")
     p_sb.add_argument("--export-smpl", action="store_true", help="Convert MHR meshes to standard SMPL22 .npz via mhr2smpl.")
     p_sb.add_argument("--export-bvh", action="store_true", help="Convert MHR meshes to SMPL22 .npz + .bvh via mhr2smpl.")
     p_sb.add_argument("--export-fbx", action="store_true", help="Convert MHR meshes to SMPL22 .npz + binary .fbx via mhr2smpl.")
@@ -1970,15 +2409,19 @@ def build_parser() -> argparse.ArgumentParser:
     p_sb.add_argument("--selftest", action="store_true", help="Run SAM-Body4D API contract check and (with --video) end-to-end smoke test.")
     p_sb.add_argument("--seconds", type=float, default=1.0, help="With --selftest --video, trim duration in seconds (default: 1.0).")
     p_sb.add_argument("--keep", action="store_true", help="With --selftest, keep temporary cache output directory.")
-    p_sb.add_argument("--json", action="store_true", help="With --status or --selftest, emit JSON.")
+    p_sb.add_argument("--json", action="store_true", help="With --status, --selftest, or --to-project, emit JSON.")
     p_sb.set_defaults(func=cmd_sambody4d)
 
     return parser
 
 
 def main(argv: list[str] | None = None) -> int:
+    raw_argv = list(sys.argv[1:] if argv is None else argv)
+    upstream_args = _resolve_upstream_passthrough(raw_argv)
+    if upstream_args is not None:
+        _exec_upstream_cli(upstream_args)
     parser = build_parser()
-    args = parser.parse_args(argv)
+    args = parser.parse_args(raw_argv)
     try:
         return int(args.func(args))
     except RuntimeError as exc:

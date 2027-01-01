@@ -16,6 +16,7 @@ DATA_ROOT="/content/mocap_data"
 ALGOS=()
 WITH_BLENDER=0
 WITH_HAMER=0
+WITH_VGGT_COMMERCIAL=0
 NO_SAVE_CACHE=0
 SKIP_WEIGHTS=0
 SKIP_APT=0
@@ -26,8 +27,10 @@ usage() {
 Usage: bash colab_deploy.sh [OPTIONS]
 
 Options:
-  --algo ALGO            Algorithm(s) to deploy: flow, exmr, gvhmr, gvhmr-core, sam31,
-                         sambody4d, all (repeatable or comma-separated; default: flow)
+  --algo ALGO            Algorithm(s) to deploy: flow, flow_soma (soma_x), exmr, gvhmr,
+                         gvhmr-core, sam31, mose3, gemx, prompthmr (phmr), mamma,
+                         vidihand2, sambody4d, all (repeatable or comma-separated;
+                         default: flow)
   --repo URL             GitHub repository URL to clone/update (optional if already inside repo)
   --branch NAME          Git branch to checkout/pull (default: linux-port)
   --work-dir PATH        Local SSD repo checkout path (default: current repo or /content/RGBMocap4linux)
@@ -35,19 +38,30 @@ Options:
   --data-root PATH       Local SSD RGB_MOCAP_DATA path (default: /content/mocap_data)
   --with-blender         Include Blender 4.5 runtime (needed for .blend export / retarget)
   --with-hamer           Also sync optional HaMeR weights (e.g. FlowHMR finger refinement)
+  --with-vggt-commercial Also sync optional FlowHMR VGGT-Commercial weights
   --no-save-cache        Do not write newly built runtime cache back to Drive
   --skip-weights         Skip syncing model weights from Drive
   --skip-apt             Skip apt-get install of system packages (zstd, cmake, ffmpeg, etc.)
-  --dry-run              Print sync plan and exit without installing or unpacking
+  --dry-run              Print sync plan and exit without installing, unpacking, or creating dirs
   -h, --help             Show this help message
 
 Examples:
   # Deploy only FlowHMR on Colab (fast, skips ExMR/GVHMR/GUI/Blender):
   bash colab_deploy.sh --algo flow --drive-root /content/drive/MyDrive/RGBMocap
 
-  # Deploy ExMR + SAM 3.1 from GitHub on a fresh Colab L4/A100 VM:
+  # Deploy FlowHMR SOMA-X with VGGT-Commercial weights:
+  bash colab_deploy.sh --algo flow_soma --with-vggt-commercial \
+    --drive-root /content/drive/MyDrive/RGBMocap
+
+  # Deploy ExMR + SAM 3.1 + MoSE3 from GitHub on a fresh Colab L4/A100 VM:
   bash colab_deploy.sh --repo https://github.com/<you>/RGBMocap4linux.git \
-    --algo exmr,sam31 --drive-root /content/drive/MyDrive/RGBMocap
+    --algo exmr,sam31,mose3 --drive-root /content/drive/MyDrive/RGBMocap
+
+  # Deploy GEM-X, PromptHMR, MAMMA, or ViDiHand2:
+  bash colab_deploy.sh --algo gemx --drive-root /content/drive/MyDrive/RGBMocap
+  bash colab_deploy.sh --algo prompthmr --drive-root /content/drive/MyDrive/RGBMocap
+  bash colab_deploy.sh --algo mamma --drive-root /content/drive/MyDrive/RGBMocap
+  bash colab_deploy.sh --algo vidihand2 --drive-root /content/drive/MyDrive/RGBMocap
 
   # Deploy only SAM-Body4D (fully isolated, skips all 6 core runtimes):
   bash colab_deploy.sh --algo sambody4d --drive-root /content/drive/MyDrive/RGBMocap
@@ -64,6 +78,7 @@ while [[ $# -gt 0 ]]; do
     --data-root) DATA_ROOT="$2"; shift 2 ;;
     --with-blender) WITH_BLENDER=1; shift ;;
     --with-hamer) WITH_HAMER=1; shift ;;
+    --with-vggt-commercial) WITH_VGGT_COMMERCIAL=1; shift ;;
     --no-save-cache) NO_SAVE_CACHE=1; shift ;;
     --skip-weights) SKIP_WEIGHTS=1; shift ;;
     --skip-apt) SKIP_APT=1; shift ;;
@@ -103,7 +118,6 @@ fi
 cd "$WORK_DIR"
 export PATH="$HOME/.local/bin:/root/.local/bin:/usr/local/cuda/bin:${PATH:-/usr/local/bin:/usr/bin:/bin}"
 export RGB_MOCAP_DATA="$DATA_ROOT"
-mkdir -p "$DATA_ROOT/models" "$DATA_ROOT/projects" "$DATA_ROOT/cache"
 
 # Build common args for colab_sync.py
 SYNC_ARGS=(--drive-root "$DRIVE_ROOT")
@@ -116,10 +130,15 @@ fi
 if (( WITH_HAMER == 1 )); then
   SYNC_ARGS+=(--with-hamer)
 fi
+if (( WITH_VGGT_COMMERCIAL == 1 )); then
+  SYNC_ARGS+=(--with-vggt-commercial)
+fi
 
 if (( DRY_RUN == 1 )); then
   exec python3 -B "$WORK_DIR/tools/colab_sync.py" plan "${SYNC_ARGS[@]}"
 fi
+
+mkdir -p "$DATA_ROOT/models" "$DATA_ROOT/projects" "$DATA_ROOT/cache"
 
 # 2. Ensure minimal system tools (zstd for fast single-file archive cache, build tools for cache miss)
 if (( SKIP_APT == 0 )) && command -v apt-get >/dev/null 2>&1; then
@@ -149,20 +168,42 @@ RESTORE_RC=$?
 set -e
 
 # Parse algo flags to see what needs installing on cache miss
-JOINED_ALGOS=",$(IFS=,; echo "${ALGOS[*]}"),"
 NEED_CORE_INSTALL=0
 CORE_ALGOS=()
 NEED_SAM31=0
+NEED_MOSE3=0
+NEED_GEMX=0
+NEED_PROMPTHMR=0
+NEED_MAMMA=0
+NEED_VIDIHAND2=0
 NEED_SAMBODY4D=0
+
+add_core_algo() {
+  local name="$1"
+  local existing
+  NEED_CORE_INSTALL=1
+  for existing in "${CORE_ALGOS[@]+"${CORE_ALGOS[@]}"}"; do
+    if [[ "$existing" == "$name" ]]; then
+      return 0
+    fi
+  done
+  CORE_ALGOS+=("$name")
+}
 
 IFS=',' read -ra TOKENS <<< "$(IFS=,; echo "${ALGOS[*]}")"
 for tok in "${TOKENS[@]}"; do
   tok="$(echo "$tok" | tr '[:upper:]' '[:lower:]' | xargs)"
   case "$tok" in
     sambody4d) NEED_SAMBODY4D=1 ;;
-    sam31) NEED_SAM31=1; NEED_CORE_INSTALL=1; CORE_ALGOS+=("sam31") ;;
+    sam31) NEED_SAM31=1; add_core_algo "sam31" ;;
+    flow_soma|soma_x) add_core_algo "flow" ;;
+    mose3) NEED_MOSE3=1; add_core_algo "exmr" ;;
+    gemx) NEED_GEMX=1; add_core_algo "exmr" ;;
+    prompthmr|phmr) NEED_PROMPTHMR=1; add_core_algo "shared" ;;
+    mamma) NEED_MAMMA=1; add_core_algo "shared" ;;
+    vidihand2) NEED_VIDIHAND2=1; add_core_algo "flow" ;;
     "") ;;
-    *) NEED_CORE_INSTALL=1; CORE_ALGOS+=("$tok") ;;
+    *) add_core_algo "$tok" ;;
   esac
 done
 
@@ -188,6 +229,50 @@ if (( NEED_SAM31 == 1 )); then
   if [[ ! -d "$WORK_DIR/runtime_sam31" ]]; then
     echo "[colab_deploy] Setting up optional SAM 3.1 overlay..."
     ./setup_sam31.sh --yes
+  fi
+fi
+
+if (( NEED_MOSE3 == 1 )); then
+  if [[ ! -f "$WORK_DIR/third_party/MoSE3/mose3/models/mose3.py" ]]; then
+    echo "[colab_deploy] Setting up optional MoSE3 source..."
+    ./setup_mose3.sh --yes
+  fi
+fi
+
+if (( NEED_GEMX == 1 )); then
+  if [[ ! -d "$WORK_DIR/runtime_gemx" || ! -f "$WORK_DIR/.setup/gemx-runtime.json" ]]; then
+    echo "[colab_deploy] Setting up optional GEM-X runtime..."
+    ./setup_gemx.sh --yes
+  fi
+fi
+
+if (( NEED_PROMPTHMR == 1 )); then
+  if [[ ! -d "$WORK_DIR/runtime_prompthmr" || ! -f "$WORK_DIR/.setup/prompthmr-runtime.json" ]]; then
+    echo "[colab_deploy] Setting up optional PromptHMR runtime..."
+    ./setup_prompthmr.sh --yes
+  fi
+fi
+
+if (( NEED_MAMMA == 1 )); then
+  if [[ ! -d "$WORK_DIR/runtime_mamma" || ! -f "$WORK_DIR/.setup/mamma-runtime.json" ]]; then
+    echo "[colab_deploy] Setting up optional MAMMA runtime..."
+    ./setup_mamma.sh --yes
+  fi
+fi
+
+if (( NEED_VIDIHAND2 == 1 )); then
+  has_vidihand2_rev=0
+  if [[ -d "$WORK_DIR/.setup/vidihand2-source" ]]; then
+    for rev_dir in "$WORK_DIR/.setup/vidihand2-source"/*; do
+      if [[ -d "$rev_dir" ]]; then
+        has_vidihand2_rev=1
+        break
+      fi
+    done
+  fi
+  if (( has_vidihand2_rev == 0 )); then
+    echo "[colab_deploy] Setting up optional ViDiHand2 source..."
+    ./setup_vidihand2.sh --yes
   fi
 fi
 
