@@ -1,0 +1,218 @@
+name: Linux CI
+
+on:
+  push:
+    branches:
+      - linux-port
+      - 'feature/**'
+      - 'fix/**'
+  pull_request:
+    branches:
+      - linux-port
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  shell-and-docs:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Shell syntax check (bash -n)
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          scripts=( *.sh scripts/*.sh )
+          if (( ${#scripts[@]} == 0 )); then
+            echo "::error::No shell scripts found"
+            exit 1
+          fi
+          for script in "${scripts[@]}"; do
+            echo "Checking bash -n ${script}"
+            bash -n "${script}"
+          done
+
+      - name: ShellCheck (errors only)
+        run: |
+          set -euo pipefail
+          if ! command -v shellcheck >/dev/null 2>&1; then
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq shellcheck
+          fi
+          shopt -s nullglob
+          scripts=( *.sh scripts/*.sh )
+          shellcheck -S error "${scripts[@]}"
+
+      - name: Verify LF line endings
+        run: |
+          python3 - <<'PY'
+          import pathlib
+          import sys
+
+          paths = sorted(set(
+              list(pathlib.Path(".").glob("*.sh"))
+              + list(pathlib.Path("scripts").glob("*.sh"))
+              + [
+                  pathlib.Path("README.md"),
+                  pathlib.Path("docs/LINUX_PORT.md"),
+                  pathlib.Path("docs/models/SAMBODY4D.md"),
+                  pathlib.Path(".agents/skills/rgbmocap-ops/SKILL.md"),
+                  pathlib.Path("Dockerfile"),
+                  pathlib.Path("docker-compose.yml"),
+                  pathlib.Path(".github/workflows/linux-ci.yml"),
+              ]
+          ))
+          missing = [str(p) for p in paths if not p.is_file()]
+          if missing:
+              print(f"::error::Missing expected LF-checked file(s): {', '.join(missing)}", file=sys.stderr)
+              sys.exit(1)
+          bad = [str(p) for p in paths if b"\r" in p.read_bytes()]
+          if bad:
+              print(f"::error::CRLF line endings detected in: {', '.join(bad)}", file=sys.stderr)
+              sys.exit(1)
+          print(f"Verified LF endings on {len(paths)} file(s).")
+          PY
+
+      - name: Validate skill frontmatter and README local links
+        run: |
+          python3 - <<'PY'
+          import pathlib
+          import re
+          import sys
+
+          skill_path = pathlib.Path(".agents/skills/rgbmocap-ops/SKILL.md")
+          skill_text = skill_path.read_text(encoding="utf-8")
+          fm_match = re.match(r"^---\n(.*?)\n---\n", skill_text, flags=re.DOTALL)
+          if not fm_match:
+              print(f"::error::Missing YAML frontmatter in {skill_path}", file=sys.stderr)
+              sys.exit(1)
+          frontmatter = fm_match.group(1)
+          for field in ("name", "description"):
+              if not re.search(rf"^{field}:\s*\S", frontmatter, flags=re.MULTILINE):
+                  print(f"::error::Missing or empty '{field}' in {skill_path} frontmatter", file=sys.stderr)
+                  sys.exit(1)
+
+          readme_path = pathlib.Path("README.md")
+          readme_text = readme_path.read_text(encoding="utf-8")
+          stripped = re.sub(r"```.*?```", "", readme_text, flags=re.DOTALL)
+          stripped = re.sub(r"`[^`\n]*`", "", stripped)
+          broken = []
+          checked = 0
+          for raw_target in re.findall(r"\[[^\]]*\]\(([^)]+)\)", stripped):
+              target = raw_target.strip().split()[0].strip("<>")
+              if target.startswith(("http://", "https://", "mailto:", "#")):
+                  continue
+              rel_part = target.split("#", 1)[0]
+              if not rel_part:
+                  continue
+              checked += 1
+              if not (readme_path.parent / rel_part).exists():
+                  broken.append(rel_part)
+          if broken:
+              print(f"::error::Broken relative link(s) in {readme_path}: {', '.join(broken)}", file=sys.stderr)
+              sys.exit(1)
+          print(f"Validated {skill_path} frontmatter and {checked} README.md local link(s).")
+          PY
+
+      - name: Check colab_deploy.sh --dry-run creates no data directories
+        run: |
+          set -euo pipefail
+          tmp_base="$(mktemp -d)"
+          trap 'rm -rf "$tmp_base"' EXIT
+          default_existed=0
+          if [[ -e /content/mocap_data ]]; then
+            default_existed=1
+          fi
+          for algo in flow flow_soma mose3 gemx; do
+            data_root="${tmp_base}/data_${algo}"
+            echo "Checking colab_deploy.sh --dry-run --algo ${algo}"
+            bash colab_deploy.sh --algo "${algo}" --data-root "${data_root}" --dry-run >/dev/null
+            if [[ -e "${data_root}" ]]; then
+              echo "::error::colab_deploy.sh --dry-run --algo ${algo} created ${data_root}"
+              exit 1
+            fi
+          done
+          if (( default_existed == 0 )) && [[ -e /content/mocap_data ]]; then
+            echo "::error::colab_deploy.sh --dry-run created /content/mocap_data"
+            exit 1
+          fi
+
+  python-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.10
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.10'
+
+      - name: Install lightweight CPU dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install pytest numpy==1.26.4 scipy==1.15.3 pyyaml psutil gdown
+          pip install --no-deps smplx
+
+      - name: Run Linux-port test modules
+        env:
+          PYTHONPATH: .
+        run: |
+          python -m pytest -v \
+            tests/test_linux_port_fixes.py \
+            tests/test_web_kiosk.py \
+            tests/test_web_portal_and_gpu_diag.py \
+            tests/test_file_bridge_and_watch.py \
+            tests/test_colab_sync_and_cli.py \
+            tests/test_sambody4d.py \
+            tests/test_sambody4d_to_project.py
+
+      - name: Run upstream CPU-safe regression suite
+        env:
+          PYTHONPATH: .
+        run: |
+          # Ignore tests requiring Windows-only .cmd strings or heavy optional runtimes
+          # (PySide6, torch, cv2) that are absent in the lightweight CPU runner.
+          python -m pytest tests -q \
+            --ignore=tests/test_first_person.py \
+            --ignore=tests/test_contact_timeline.py \
+            --ignore=tests/test_default_settings.py \
+            --ignore=tests/test_local_choices.py \
+            --ignore=tests/test_recent_projects.py \
+            --ignore=tests/test_timeline_playback.py \
+            --ignore=tests/test_video_privacy.py \
+            --ignore=tests/test_finger_smoothing.py \
+            --ignore=tests/test_flowhmr_fps.py \
+            --ignore=tests/test_flow_intrinsics.py \
+            --ignore=tests/test_flow_soma_camera.py \
+            --ignore=tests/test_manual_lens.py \
+            --ignore=tests/test_stay_in_place.py \
+            --ignore=tests/test_object_tracks.py \
+            --ignore=tests/test_video_stream_end.py
+
+      - name: Verify cache_compat and WEIGHT_PACK_KEYS model registry
+        env:
+          PYTHONPATH: .
+        run: |
+          python -c "
+          import mocap.cache_compat
+          import mocap.models
+          import tools.colab_sync as colab_sync
+
+          missing = [
+              (pack, key)
+              for pack, keys in colab_sync.WEIGHT_PACK_KEYS.items()
+              for key in keys
+              if key not in mocap.models.BY_KEY
+          ]
+          assert not missing, f'Unresolved WEIGHT_PACK_KEYS entries: {missing}'
+          total = sum(len(v) for v in colab_sync.WEIGHT_PACK_KEYS.values())
+          print(f'Verified mocap.cache_compat and {total} WEIGHT_PACK_KEYS entries.')
+          "
