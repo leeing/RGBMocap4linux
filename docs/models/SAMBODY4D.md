@@ -126,6 +126,49 @@ You can also pass `--export-smpl` / `--export-bvh` / `--export-fbx` alongside `-
 - `smpl_export_manifest.json`: export metadata and per-track PVE (mm).
 - **Known limits**: outputs **22 body joints only** (no finger or facial animation); uses SAM-Body4D's camera coordinate frame (best suited for static cameras).
 
+## Bridge to Standard RGB MoCap Project (`sambody4d_to_project`)
+
+After exporting `SMPL22` parameters (`--export-smpl`), you can bridge a SAM-Body4D track into a standard GVHMR-compatible RGB MoCap workspace to unlock upstream **contact correction** (`Foot Lock` / `Body Contact` / `Stay in Place`), **character retargeting** (`FBX` / `VRM` / `PMX` / `UE5 Mannequin`), and **3D viewport inspection** in `./rgbmocap.sh`:
+
+```bash
+# Via rgbmocap-cli.sh (reads existing smpl_export/track_*_smpl.npz)
+./rgbmocap-cli.sh sambody4d \
+  --from-dir /path/to/sambody4d_output \
+  --to-project /path/to/projects/sambody4d_main \
+  --track 1
+
+# Or invoke the standalone converter directly (supports --fps, --video, --overwrite, --json)
+python3 tools/sambody4d_to_project.py \
+  --from-dir /path/to/sambody4d_output \
+  --output-project /path/to/projects/sambody4d_main \
+  [--track N] [--video clip.mp4] [--fps F] [--overwrite] [--json]
+```
+
+You can also chain inference, `mhr2smpl` export, and project conversion in one command by combining `--video`, `--export-smpl`, and `--to-project <DIR>` on `./rgbmocap-cli.sh sambody4d`.
+
+What the bridge produces:
+- `project.json` (workspace manifest v2, `active_model: "gvhmr"`)
+- `gvhmr/project.json` (take manifest v1, `imported_from: "sambody4d"`, `sambody4d_track_id`)
+- `gvhmr/hmr4d_results.pt` (validated SMPL-X `smpl_params_global` / `smpl_params_incam` with zero-initialized 45-dim hands and speed-derived `net_outputs.static_conf_logits` for `[L_Ankle, L_Foot, R_Ankle, R_Foot, L_Wrist, R_Wrist]`)
+- `gvhmr/initial_sources.json` (exact `[st_size, st_mtime_ns]` stamp)
+- Optional `input.mp4` and `gvhmr/input.mp4` (hardlinked, symlinked, or copied from `--video` or auto-discovered from `manifest.json` / `sambody4d_summary.json` / `smpl_export_manifest.json`)
+
+> **Note**: When converting via `./rgbmocap-cli.sh sambody4d --from-dir ... --to-project ...`, `track_*_smpl.npz` must already exist (run `--from-dir ... --export-smpl` first if needed). If you omit `--track`, the first discovered track is imported. Pass `--overwrite` when writing into an existing non-empty project directory.
+
+Next steps with the bridged workspace:
+```bash
+# Run upstream contact correction (Foot Lock / Body Contact / Stay in Place)
+./rgbmocap-cli.sh correct /path/to/projects/sambody4d_main \
+  --model gvhmr --mode flat --auto-floor --foot-lock --body-contact --stay-in-place
+
+# Retarget to character (FBX / VRM / PMX) or UE5 Mannequin FBX
+./rgbmocap-cli.sh export /path/to/projects/sambody4d_main \
+  --model gvhmr --fbx-profile ue5_mannequin --ue5-target quinn --output out_quinn.fbx
+
+# Or open directly in the 3D desktop/Web Studio viewport
+./rgbmocap.sh --project /path/to/projects/sambody4d_main
+```
+
 ## Upstream pinning & tracking
 
 `third_party/sam-body4d/` is pinned to `UPSTREAM_COMMIT` in `mocap/sambody4d_runtime.py`. Setup keeps the upstream checkout clean (external configs are written to `.setup/sambody4d/gradio-body4d.yaml` and per-run `body4d_run.yaml`).
