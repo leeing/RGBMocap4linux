@@ -5,6 +5,7 @@ set -euo pipefail
 
 SCRIPT_PATH="$(readlink -f "${BASH_SOURCE[0]}")"
 ROOT="$(cd "$(dirname "$SCRIPT_PATH")" && pwd)"
+ORIG_ARGS=("$@")
 
 WEB_DIR="${WEB_DIR:-$HOME/.rgbmocap-web}"
 RGB_MOCAP_DATA="${RGB_MOCAP_DATA:-$ROOT}"
@@ -1690,6 +1691,21 @@ start_web() {
     if [ "$DRY_RUN" -eq 1 ]; then
         run_dry_run
         return 0
+    fi
+
+    # WSL2 mounts /tmp/.X11-unix read-only (WSLg). Selkies' native capture client
+    # requires a filesystem Unix socket under /tmp/.X11-unix rather than abstract sockets.
+    # Re-enter a private mount namespace with a writable tmpfs so host :0 stays untouched.
+    if [ "$BACKEND" = "selkies" ] && [ "${_RGBMOCAP_X11_NS:-0}" -eq 0 ] \
+        && [ -d /tmp/.X11-unix ] && [ ! -w /tmp/.X11-unix ]; then
+        if [ "$(id -u)" -eq 0 ] && command -v unshare >/dev/null 2>&1; then
+            echo "[rgbmocap-web] Info: /tmp/.X11-unix is read-only; re-entering private mount namespace for Selkies X11 socket."
+            exec env _RGBMOCAP_X11_NS=1 unshare -m /bin/bash -c \
+                'mount --make-rprivate / && mount -t tmpfs -o mode=1777 tmpfs /tmp/.X11-unix && exec "$0" "$@"' \
+                "$SCRIPT_PATH" "${ORIG_ARGS[@]}"
+        else
+            echo "[rgbmocap-web] Warning: /tmp/.X11-unix is read-only; Selkies may fail to connect to Xvfb (run as root with unshare available)." >&2
+        fi
     fi
 
     if ! command -v python3 >/dev/null 2>&1; then

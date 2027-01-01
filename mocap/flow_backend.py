@@ -587,8 +587,14 @@ def run_stage(project,stage,result,emit,force=False):
         if stage=='flow_features':outputs.append('flow_hand_boxes.npy')
         if stage=='flowhmr':outputs+=['flow_hamer_prediction.pt','flow_hamer_hands.npz','flow_hamer_receipt.json']
     committed_identity=identity(project,stage)
-    if stage == 'flow_camera' and committed_identity != signature:
-        raise RuntimeError('Camera settings changed during estimation. Reconstruct again.')
+    if stage == 'flow_camera':
+        before = dict(signature)
+        after = dict(committed_identity)
+        if root != project:
+            before['inputs'] = {k: v for k, v in before['inputs'].items() if k != 'root_camera'}
+            after['inputs'] = {k: v for k, v in after['inputs'].items() if k != 'root_camera'}
+        if after != before:
+            raise RuntimeError('Camera settings changed during estimation. Reconstruct again.')
     if stage=='flow_features' and committed_identity!=signature:
         raise RuntimeError('SAM inputs or settings changed during extraction. Reconstruct 3D again; this extraction was not committed.')
     receipt=dict(identity=committed_identity,outputs={name:file_stat(project/name) for name in outputs})
