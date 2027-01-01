@@ -1214,6 +1214,11 @@ class WebLauncherScriptTests(unittest.TestCase):
         env["PATH"] = f"{self.stub_bin}:{env.get('PATH', '/usr/bin:/bin')}"
         for key in (
             "WEB_PASSWORD",
+            "WEB_SINGLE_PORT",
+            "WEB_PORTAL_PORT",
+            "WEB_SYNC_DRIVE_ROOT",
+            "WEB_RCLONE_REMOTE",
+            "KASMVNC_VERSION",
             "KASMVNC_XVNC",
             "KASMVNC_PASSWD_BIN",
             "KASMVNC_WWW_DIR",
@@ -1554,6 +1559,392 @@ class WebLauncherScriptTests(unittest.TestCase):
         with self.assertRaises(OSError):
             with socket.create_connection(("127.0.0.1", files_port), timeout=1.0):
                 pass
+
+    def _setup_mock_kasmvnc_stubs(self) -> dict[str, str]:
+        www_dir = self.tmp / "kasm_www"
+        www_dir.mkdir(exist_ok=True)
+        xvnc_stub = _write_exec(
+            self.stub_bin / "Xvnc",
+            "#!/usr/bin/env python3\n"
+            "import signal, sys, time\n"
+            "if len(sys.argv) > 1 and sys.argv[1] == '-version':\n"
+            "    print('Xvnc KasmVNC 1.3.3')\n"
+            "    sys.exit(0)\n"
+            "signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))\n"
+            "time.sleep(120)\n",
+        )
+        passwd_stub = _write_exec(
+            self.stub_bin / "kasmvncpasswd",
+            "#!/usr/bin/env python3\n"
+            "import hashlib, sys\n"
+            "from pathlib import Path\n"
+            "args = sys.argv[1:]\n"
+            "if '-h' in args:\n"
+            "    print('Usage: kasmvncpasswd -u user -w file')\n"
+            "    sys.exit(0)\n"
+            "u = args[args.index('-u') + 1]\n"
+            "w = Path(args[args.index('-w') + 1])\n"
+            "lines = sys.stdin.read().splitlines()\n"
+            "pw = lines[0] if lines else ''\n"
+            "w.write_text(f'{u}:{hashlib.sha256(pw.encode()).hexdigest()}\\n', encoding='utf-8')\n",
+        )
+        _write_exec(
+            self.stub_bin / "openbox",
+            "#!/usr/bin/env python3\n"
+            "import signal, sys, time\n"
+            "signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))\n"
+            "time.sleep(120)\n",
+        )
+        _write_exec(self.stub_bin / "xdpyinfo", "#!/bin/sh\nexit 0\n")
+        _write_exec(self.stub_bin / "xsetroot", "#!/bin/sh\nexit 0\n")
+        return {
+            "KASMVNC_XVNC": str(xvnc_stub),
+            "KASMVNC_PASSWD_BIN": str(passwd_stub),
+            "KASMVNC_WWW_DIR": str(www_dir),
+        }
+
+    def test_single_port_dry_run_and_sync_forwarding(self) -> None:
+        kasm_xvnc = _write_exec(
+            self.stub_bin / "Xvnc",
+            '#!/bin/sh\nif [ "$1" = "-version" ]; then\n  echo "Xvnc KasmVNC 1.5.2"\n  exit 0\nfi\nexit 0\n',
+        )
+        modern_selkies = _write_exec(self.stub_bin / "selkies", "#!/bin/sh\nexit 0\n")
+
+        # KasmVNC single-port loopback with custom portal port and sync flags
+        res_kasm = self._run_launcher(
+            "--backend",
+            "kasmvnc",
+            "--single-port",
+            "--localhost",
+            "--portal-port",
+            "6990",
+            "--sync-drive-root",
+            "/tmp/gdrive_sync",
+            "--rclone-remote",
+            "gdrive:mocap",
+            "--dry-run",
+            "--no-audio",
+            env_extra={"KASMVNC_XVNC": str(kasm_xvnc)},
+        )
+        self.assertEqual(res_kasm.returncode, 0, res_kasm.stderr)
+        self.assertFalse(self.web_dir.exists())
+        out = res_kasm.stdout
+        self.assertIn("Single-Port    : on (127.0.0.1:6990 -> /_portal/, https)", out)
+        self.assertIn("-interface 127.0.0.1", out)
+        self.assertIn("--host 127.0.0.1", out)
+        self.assertIn("--base-path /_files", out)
+        self.assertIn("--sync-drive-root /tmp/gdrive_sync", out)
+        self.assertIn("--rclone-remote gdrive:mocap", out)
+        self.assertIn("web_portal_proxy.py", out)
+        self.assertIn("--listen-host 127.0.0.1", out)
+        self.assertIn("--listen-port 6990", out)
+        self.assertIn("--upstream-stream-url https://127.0.0.1:6901/", out)
+        self.assertIn("--upstream-files-url https://127.0.0.1:6902/", out)
+        self.assertIn("--ssl-cert", out)
+        self.assertIn("--ssl-key", out)
+        self.assertIn("https://127.0.0.1:6990/_portal/", out)
+        self.assertIn("ssh -L 6990:127.0.0.1:6990", out)
+
+        # KasmVNC single-port --listen-all + --http keeps upstreams strictly on 127.0.0.1
+        res_pub = self._run_launcher(
+            "--backend",
+            "kasmvnc",
+            "--single-port",
+            "--listen-all",
+            "--http",
+            "--dry-run",
+            "--no-audio",
+            env_extra={"KASMVNC_XVNC": str(kasm_xvnc)},
+        )
+        self.assertEqual(res_pub.returncode, 0, res_pub.stderr)
+        self.assertIn("Single-Port    : on (0.0.0.0:6900 -> /_portal/, http)", res_pub.stdout)
+        self.assertIn("-interface 127.0.0.1", res_pub.stdout)
+        self.assertIn("--host 127.0.0.1", res_pub.stdout)
+        self.assertIn("--base-path /_files", res_pub.stdout)
+        self.assertIn("--listen-host 0.0.0.0", res_pub.stdout)
+        self.assertIn("--listen-port 6900", res_pub.stdout)
+        self.assertIn("--upstream-stream-url http://127.0.0.1:6901/", res_pub.stdout)
+        self.assertIn("--upstream-files-url http://127.0.0.1:6902/", res_pub.stdout)
+        self.assertNotIn("--ssl-cert", res_pub.stdout)
+
+        # Selkies single-port --listen-all binds portal to 0.0.0.0:8079 and keeps Selkies on 127.0.0.1
+        res_sel = self._run_launcher(
+            "--backend",
+            "selkies",
+            "--single-port",
+            "--listen-all",
+            "--dry-run",
+            "--no-audio",
+            env_extra={"SELKIES_BIN": str(modern_selkies)},
+        )
+        self.assertEqual(res_sel.returncode, 0, res_sel.stderr)
+        self.assertIn("Single-Port    : on (0.0.0.0:8079 -> /_portal/, https)", res_sel.stdout)
+        self.assertIn("--addr=127.0.0.1", res_sel.stdout)
+        self.assertNotIn("--public", res_sel.stdout)
+        self.assertIn("--host 127.0.0.1", res_sel.stdout)
+        self.assertIn("--base-path /_files", res_sel.stdout)
+        self.assertIn("--listen-host 0.0.0.0", res_sel.stdout)
+        self.assertIn("--listen-port 8079", res_sel.stdout)
+        self.assertIn("--backend selkies", res_sel.stdout)
+
+        # Non-single-port still forwards sync flags without --base-path /_files
+        res_plain = self._run_launcher(
+            "--backend",
+            "kasmvnc",
+            "--sync-drive-root",
+            "/tmp/drv",
+            "--rclone-remote",
+            "remote:out",
+            "--dry-run",
+            "--no-audio",
+            env_extra={"KASMVNC_XVNC": str(kasm_xvnc)},
+        )
+        self.assertEqual(res_plain.returncode, 0, res_plain.stderr)
+        self.assertIn("--sync-drive-root /tmp/drv", res_plain.stdout)
+        self.assertIn("--rclone-remote remote:out", res_plain.stdout)
+        self.assertNotIn("--base-path /_files", res_plain.stdout)
+        self.assertNotIn("web_portal_proxy.py", res_plain.stdout)
+
+        # Single-port --no-files omits --upstream-files-url
+        res_nofiles = self._run_launcher(
+            "--backend",
+            "kasmvnc",
+            "--single-port",
+            "--no-files",
+            "--dry-run",
+            "--no-audio",
+            env_extra={"KASMVNC_XVNC": str(kasm_xvnc)},
+        )
+        self.assertEqual(res_nofiles.returncode, 0, res_nofiles.stderr)
+        self.assertNotIn("--upstream-files-url", res_nofiles.stdout)
+
+        # Portal port collision rejected
+        res_collision = self._run_launcher(
+            "--backend",
+            "kasmvnc",
+            "--single-port",
+            "--port",
+            "6900",
+            "--portal-port",
+            "6900",
+            "--dry-run",
+            "--no-audio",
+            env_extra={"KASMVNC_XVNC": str(kasm_xvnc)},
+        )
+        self.assertEqual(res_collision.returncode, 2)
+
+    def test_foreground_dry_run(self) -> None:
+        kasm_xvnc = _write_exec(
+            self.stub_bin / "Xvnc",
+            '#!/bin/sh\nif [ "$1" = "-version" ]; then\n  echo "Xvnc KasmVNC 1.5.2"\n  exit 0\nfi\nexit 0\n',
+        )
+        res = self._run_launcher(
+            "start",
+            "--backend",
+            "kasmvnc",
+            "--single-port",
+            "--foreground",
+            "--dry-run",
+            "--no-audio",
+            env_extra={"KASMVNC_XVNC": str(kasm_xvnc)},
+        )
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIn("Foreground     : on", res.stdout)
+        self.assertFalse(self.web_dir.exists())
+
+    def test_install_deps_dry_run_backends(self) -> None:
+        res_kasm = self._run_launcher("install-deps", "--backend", "kasmvnc", "--dry-run")
+        self.assertEqual(res_kasm.returncode, 0, res_kasm.stderr)
+        self.assertIn("Backend target   : kasmvnc", res_kasm.stdout)
+        self.assertIn("DRY RUN", res_kasm.stdout)
+        self.assertIn("kasmtech/KasmVNC/releases/tags/v1.5.2", res_kasm.stdout)
+        self.assertNotIn("pip install selkies", res_kasm.stdout)
+
+        res_sel = self._run_launcher("install-deps", "--backend", "selkies", "--dry-run")
+        self.assertEqual(res_sel.returncode, 0, res_sel.stderr)
+        self.assertIn("Backend target   : selkies", res_sel.stdout)
+        self.assertIn("pip install selkies", res_sel.stdout)
+        self.assertNotIn("kasmtech/KasmVNC/releases", res_sel.stdout)
+
+        res_both = self._run_launcher(
+            "install-deps",
+            "--backend",
+            "both",
+            "--kasmvnc-version",
+            "v1.6.0",
+            "--dry-run",
+        )
+        self.assertEqual(res_both.returncode, 0, res_both.stderr)
+        self.assertIn("Backend target   : both", res_both.stdout)
+        self.assertIn("KasmVNC version  : 1.6.0", res_both.stdout)
+        self.assertIn("kasmtech/KasmVNC/releases/tags/v1.6.0", res_both.stdout)
+        self.assertIn("pip install selkies", res_both.stdout)
+
+        res_bad = self._run_launcher("install-deps", "--backend", "invalid", "--dry-run")
+        self.assertEqual(res_bad.returncode, 2)
+
+    def test_doctor_gpu_recommendation_and_disk_headroom(self) -> None:
+        doc_res = self._run_launcher("doctor")
+        self.assertEqual(doc_res.returncode, 0, doc_res.stderr)
+        self.assertIn("GPU Rendering Recommendation:", doc_res.stdout)
+        self.assertIn("GPU Profile", doc_res.stdout)
+        self.assertIn("Recommended GL Driver", doc_res.stdout)
+        self.assertIn("Recommend --hw3d", doc_res.stdout)
+        self.assertIn("Disk headroom:", doc_res.stdout)
+        self.assertIn("Repo root:", doc_res.stdout)
+        self.assertIn("Data root:", doc_res.stdout)
+        self.assertIn("tools/web_portal_proxy.py", doc_res.stdout)
+
+    def test_mock_single_port_lifecycle_and_foreground_signals(self) -> None:
+        common_env = self._setup_mock_kasmvnc_stubs()
+        pw = "PortalTestPass99!"
+
+        def _cleanup_all() -> None:
+            for disp in (":96", ":95", ":94"):
+                try:
+                    self._run_launcher("stop", "--display", disp, env_extra=common_env, timeout=10.0)
+                except Exception:
+                    pass
+            self._kill_leftover_pids()
+
+        self.addCleanup(_cleanup_all)
+
+        # 1) Single-port detached start -> healthz -> status -> stop
+        web_port, files_port, portal_port = _free_tcp_ports(3)
+        start_res = self._run_launcher(
+            "start",
+            "--backend",
+            "kasmvnc",
+            "--single-port",
+            "--localhost",
+            "--http",
+            "--no-audio",
+            "--no-app",
+            "--display",
+            ":96",
+            "--port",
+            str(web_port),
+            "--files-port",
+            str(files_port),
+            "--portal-port",
+            str(portal_port),
+            env_extra={**common_env, "WEB_PASSWORD": pw},
+        )
+        self.assertEqual(start_res.returncode, 0, start_res.stderr + "\n" + start_res.stdout)
+
+        env_text = (self.web_dir / "session-96.env").read_text(encoding="utf-8")
+        self.assertIn("SINGLE_PORT=1", env_text)
+        self.assertIn(f"PORTAL_PORT={portal_port}", env_text)
+        self.assertIn(f"PORTAL_URL=http://127.0.0.1:{portal_port}/_portal/", env_text)
+
+        conn = http.client.HTTPConnection("127.0.0.1", portal_port, timeout=5.0)
+        try:
+            conn.request("GET", "/_portal/healthz")
+            resp = conn.getresponse()
+            body = resp.read()
+            self.assertEqual(resp.status, 200)
+            self.assertEqual(json.loads(body), {"ok": True, "backend": "kasmvnc"})
+        finally:
+            conn.close()
+
+        status_res = self._run_launcher("status", "--display", ":96", env_extra=common_env)
+        self.assertEqual(status_res.returncode, 0, status_res.stderr + "\n" + status_res.stdout)
+        self.assertIn("Portal Proxy RUNNING", status_res.stdout)
+        self.assertIn(f"http://127.0.0.1:{portal_port}/_portal/", status_res.stdout)
+
+        portal_pid = int((self.web_dir / "rgbmocap-web-portal-96.pid").read_text(encoding="utf-8").strip())
+        stop_res = self._run_launcher("stop", "--display", ":96", env_extra=common_env)
+        self.assertEqual(stop_res.returncode, 0, stop_res.stderr + "\n" + stop_res.stdout)
+        self.assertIn(f"portal :{portal_port}", stop_res.stdout)
+        self.assertFalse(_pid_alive(portal_pid))
+        self.assertFalse((self.web_dir / "session-96.env").exists())
+
+        # 2) Foreground mode SIGTERM cleanly stops session and exits 0
+        fg_web, fg_files, fg_portal = _free_tcp_ports(3)
+        proc = subprocess.Popen(
+            [
+                str(LAUNCHER_SCRIPT),
+                "start",
+                "--backend",
+                "kasmvnc",
+                "--single-port",
+                "--localhost",
+                "--http",
+                "--no-audio",
+                "--no-app",
+                "--foreground",
+                "--display",
+                ":95",
+                "--port",
+                str(fg_web),
+                "--files-port",
+                str(fg_files),
+                "--portal-port",
+                str(fg_portal),
+            ],
+            cwd=str(REPO_ROOT),
+            env=self._base_env({**common_env, "WEB_PASSWORD": pw}),
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        fg_session = self.web_dir / "session-95.env"
+        deadline = time.monotonic() + 10.0
+        while not fg_session.exists() and time.monotonic() < deadline:
+            if proc.poll() is not None:
+                out, err = proc.communicate(timeout=2.0)
+                self.fail(f"Foreground launcher exited early ({proc.returncode}): {out}\n{err}")
+            time.sleep(0.1)
+        self.assertTrue(fg_session.exists(), "Foreground session did not initialize in time")
+        fg_portal_pid = int((self.web_dir / "rgbmocap-web-portal-95.pid").read_text(encoding="utf-8").strip())
+        proc.send_signal(signal.SIGTERM)
+        out, err = proc.communicate(timeout=10.0)
+        self.assertEqual(proc.returncode, 0, f"{out}\n{err}")
+        self.assertFalse(fg_session.exists())
+        self.assertFalse(_pid_alive(fg_portal_pid))
+
+        # 3) Foreground mode detects unexpected portal crash and exits non-zero
+        c_web, c_files, c_portal = _free_tcp_ports(3)
+        crash_proc = subprocess.Popen(
+            [
+                str(LAUNCHER_SCRIPT),
+                "start",
+                "--backend",
+                "kasmvnc",
+                "--single-port",
+                "--localhost",
+                "--http",
+                "--no-audio",
+                "--no-app",
+                "--foreground",
+                "--display",
+                ":94",
+                "--port",
+                str(c_web),
+                "--files-port",
+                str(c_files),
+                "--portal-port",
+                str(c_portal),
+            ],
+            cwd=str(REPO_ROOT),
+            env=self._base_env({**common_env, "WEB_PASSWORD": pw}),
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        c_session = self.web_dir / "session-94.env"
+        deadline = time.monotonic() + 10.0
+        while not c_session.exists() and time.monotonic() < deadline:
+            if crash_proc.poll() is not None:
+                out, err = crash_proc.communicate(timeout=2.0)
+                self.fail(f"Foreground launcher exited early ({crash_proc.returncode}): {out}\n{err}")
+            time.sleep(0.1)
+        self.assertTrue(c_session.exists(), "Foreground session :94 did not initialize in time")
+        c_portal_pid = int((self.web_dir / "rgbmocap-web-portal-94.pid").read_text(encoding="utf-8").strip())
+        os.kill(c_portal_pid, signal.SIGKILL)
+        out, err = crash_proc.communicate(timeout=10.0)
+        self.assertNotEqual(crash_proc.returncode, 0, f"Expected non-zero exit after portal crash: {out}\n{err}")
+        self.assertFalse(c_session.exists())
 
 
 if __name__ == "__main__":

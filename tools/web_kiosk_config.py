@@ -14,10 +14,13 @@ import os
 import re
 import secrets
 import shlex
+import shutil
+import subprocess
 import sys
 import xml.etree.ElementTree as ET
 from pathlib import Path
-from typing import Sequence
+from typing import Any, Mapping, Sequence
+from urllib.parse import urlsplit
 from xml.sax.saxutils import escape as xml_escape
 from xml.sax.saxutils import quoteattr as xml_quoteattr
 
@@ -567,6 +570,303 @@ def build_selkies_cmd(
     return argv
 
 
+_PCI_VENDOR_NVIDIA = "0x10de"
+_PCI_VENDOR_AMD = "0x1002"
+_PCI_VENDOR_INTEL = "0x8086"
+
+
+def _validate_http_url(url: str, field_name: str) -> str:
+    cleaned = url.strip()
+    if not cleaned:
+        raise ValueError(f"{field_name} must be non-empty")
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in cleaned):
+        raise ValueError(f"{field_name} contains invalid control characters")
+    parsed = urlsplit(cleaned)
+    if parsed.scheme.lower() not in ("http", "https") or not parsed.netloc:
+        raise ValueError(f"{field_name} must be an http:// or https:// URL with a host, got {url!r}")
+    return cleaned
+
+
+def _probe_dri_vendor(node_path: str) -> str:
+    name = Path(node_path).name
+    sysfs_vendor = Path("/sys/class/drm") / name / "device" / "vendor"
+    try:
+        return sysfs_vendor.read_text(encoding="utf-8").strip().lower()
+    except OSError:
+        return ""
+
+
+def _probe_nvidia_smi() -> str:
+    smi = shutil.which("nvidia-smi")
+    if not smi:
+        return ""
+    try:
+        proc = subprocess.run(
+            [smi, "--query-gpu=name", "--format=csv,noheader"],
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=False,
+        )
+        if proc.returncode != 0:
+            return ""
+        return proc.stdout
+    except (OSError, subprocess.SubprocessError):
+        return ""
+
+
+def diagnose_gpu_rendering(
+    env: Mapping[str, str] | None = None,
+    *,
+    dxg_exists: bool | None = None,
+    wsl_lib_dir: str | Path | None = None,
+    dri_nodes: Sequence[str] | None = None,
+    nvidia_smi_output: str | None = None,
+    has_vglrun: bool | None = None,
+    vendor_map: Mapping[str, str] | None = None,
+) -> dict[str, Any]:
+    """Classify the host GPU/display stack and recommend GL driver & KasmVNC hw3d settings."""
+    _ = os.environ if env is None else env
+
+    is_dxg = Path("/dev/dxg").exists() if dxg_exists is None else bool(dxg_exists)
+    effective_wsl_dir = Path("/usr/lib/wsl/lib") if wsl_lib_dir is None else Path(wsl_lib_dir)
+    has_libd3d12 = (effective_wsl_dir / "libd3d12.so").is_file()
+
+    if dri_nodes is None:
+        dri_root = Path("/dev/dri")
+        nodes = sorted(str(p) for p in dri_root.glob("renderD*")) if dri_root.is_dir() else []
+    else:
+        nodes = [str(n).strip() for n in dri_nodes if str(n).strip()]
+
+    raw_smi = _probe_nvidia_smi() if nvidia_smi_output is None else str(nvidia_smi_output)
+    gpu_names = [line.strip() for line in raw_smi.splitlines() if line.strip()]
+
+    virtualgl = (shutil.which("vglrun") is not None) if has_vglrun is None else bool(has_vglrun)
+
+    normalized_vendors: dict[str, str] = {}
+    if vendor_map is not None:
+        for k, v in vendor_map.items():
+            normalized_vendors[str(k).strip().lower()] = str(v).strip().lower()
+
+    def vendor_for(node: str) -> str:
+        if vendor_map is not None:
+            full_key = node.strip().lower()
+            base_key = Path(node).name.strip().lower()
+            return normalized_vendors.get(full_key) or normalized_vendors.get(base_key, "")
+        return _probe_dri_vendor(node)
+
+    amd_intel_nodes: list[str] = []
+    nvidia_dri_nodes: list[str] = []
+    unknown_dri_nodes: list[str] = []
+    for node in nodes:
+        vendor = vendor_for(node)
+        if vendor in (_PCI_VENDOR_AMD, _PCI_VENDOR_INTEL):
+            amd_intel_nodes.append(node)
+        elif vendor == _PCI_VENDOR_NVIDIA:
+            nvidia_dri_nodes.append(node)
+        else:
+            unknown_dri_nodes.append(node)
+
+    if is_dxg:
+        if has_libd3d12:
+            gl_driver = "d3d12"
+            reason = "WSL2 /dev/dxg and libd3d12.so detected; Mesa D3D12 acceleration is available."
+            hints = [
+                "Use GALLIUM_DRIVER=d3d12 (auto-configured by rgbmocap-web.sh) for Qt OpenGL.",
+                "Keep KasmVNC --hw3d disabled under WSL2; DRI3 render nodes are not used by WSLg D3D12.",
+            ]
+        else:
+            gl_driver = "llvmpipe"
+            reason = (
+                f"WSL2 /dev/dxg detected, but libd3d12.so was not found under {effective_wsl_dir}; "
+                "falling back to software llvmpipe."
+            )
+            hints = [
+                "Verify WSL2 GPU driver libraries are mounted at /usr/lib/wsl/lib.",
+                "Keep KasmVNC --hw3d disabled and use WEB_GL_DRIVER=llvmpipe until libd3d12.so is present.",
+            ]
+        return {
+            "profile": "wsl2_d3d12",
+            "recommended_gl_driver": gl_driver,
+            "recommend_hw3d": False,
+            "has_virtualgl": virtualgl,
+            "dri_nodes": nodes,
+            "gpu_names": gpu_names,
+            "reason": reason,
+            "hints": hints,
+        }
+
+    if amd_intel_nodes:
+        preferred = amd_intel_nodes[0]
+        hints = [
+            f"Enable KasmVNC DRI3 hardware 3D with: --hw3d --dri-node {preferred}",
+            "Keep WEB_GL_DRIVER=system to let Mesa use the native AMD/Intel DRI3 driver.",
+        ]
+        if nvidia_dri_nodes or gpu_names:
+            hints.append("NVIDIA GPU also detected; CUDA inference uses NVIDIA while X11 display uses AMD/Intel DRI3.")
+        return {
+            "profile": "amd_intel_dri3",
+            "recommended_gl_driver": "system",
+            "recommend_hw3d": True,
+            "has_virtualgl": virtualgl,
+            "dri_nodes": nodes,
+            "gpu_names": gpu_names,
+            "reason": f"Verified AMD/Intel DRI3 render node(s) detected: {', '.join(amd_intel_nodes)}.",
+            "hints": hints,
+        }
+
+    if nvidia_dri_nodes or (nodes and gpu_names):
+        hints = [
+            "Keep KasmVNC --hw3d disabled on proprietary NVIDIA DRI nodes to avoid DRI3 session failures.",
+            "PyTorch/CUDA inference continues to run directly on the NVIDIA GPU.",
+        ]
+        if virtualgl:
+            hints.append("VirtualGL (vglrun) is available for optional GPU-accelerated X11 OpenGL forwarding.")
+        else:
+            hints.append("Use llvmpipe for reliable Xvnc/Xvfb Qt rendering, or install VirtualGL for GPU X11 GLX.")
+        return {
+            "profile": "nvidia_desktop_dri",
+            "recommended_gl_driver": "llvmpipe",
+            "recommend_hw3d": False,
+            "has_virtualgl": virtualgl,
+            "dri_nodes": nodes,
+            "gpu_names": gpu_names,
+            "reason": "NVIDIA GPU with DRI render node(s) detected; KasmVNC DRI3 --hw3d is not recommended.",
+            "hints": hints,
+        }
+
+    if gpu_names:
+        hints = [
+            "PyTorch/CUDA inference runs on the NVIDIA GPU while the X11 GUI safely uses CPU llvmpipe.",
+            "Keep KasmVNC --hw3d disabled (no /dev/dri/renderD* KMS nodes present).",
+        ]
+        if virtualgl:
+            hints.append("VirtualGL (vglrun) is detected; headless EGL/VirtualGL can be configured manually if needed.")
+        else:
+            hints.append("For smoother 3D preview on datacenter GPUs, consider EGL offscreen or VirtualGL.")
+        return {
+            "profile": "nvidia_headless_datacenter",
+            "recommended_gl_driver": "llvmpipe",
+            "recommend_hw3d": False,
+            "has_virtualgl": virtualgl,
+            "dri_nodes": nodes,
+            "gpu_names": gpu_names,
+            "reason": "Headless NVIDIA GPU(s) detected via nvidia-smi with no /dev/dri/renderD* KMS nodes.",
+            "hints": hints,
+        }
+
+    hints = [
+        "Use software rendering (WEB_GL_DRIVER=llvmpipe) and keep KasmVNC --hw3d disabled.",
+    ]
+    if unknown_dri_nodes:
+        reason = (
+            f"DRI render node(s) found ({', '.join(unknown_dri_nodes)}) but vendor could not be verified "
+            "as AMD/Intel; defaulting safely to CPU llvmpipe."
+        )
+        hints.append("Inspect /sys/class/drm/renderD*/device/vendor before opting into --hw3d manually.")
+    else:
+        reason = "No WSL2 /dev/dxg, NVIDIA GPU, or verified DRI3 render nodes detected; using CPU llvmpipe."
+        hints.append("If this host has a GPU, confirm container device passthrough (--gpus all or /dev/dri).")
+    return {
+        "profile": "cpu_llvmpipe",
+        "recommended_gl_driver": "llvmpipe",
+        "recommend_hw3d": False,
+        "has_virtualgl": virtualgl,
+        "dri_nodes": nodes,
+        "gpu_names": gpu_names,
+        "reason": reason,
+        "hints": hints,
+    }
+
+
+def _format_gpu_diagnosis(info: Mapping[str, Any]) -> str:
+    gpus = ", ".join(info["gpu_names"]) if info["gpu_names"] else "none"
+    nodes = ", ".join(info["dri_nodes"]) if info["dri_nodes"] else "none"
+    lines = [
+        f"GPU Profile           : {info['profile']}",
+        f"Recommended GL Driver : {info['recommended_gl_driver']}",
+        f"Recommend --hw3d      : {'yes' if info['recommend_hw3d'] else 'no'}",
+        f"VirtualGL (vglrun)    : {'yes' if info['has_virtualgl'] else 'no'}",
+        f"GPUs (nvidia-smi)     : {gpus}",
+        f"DRI Render Nodes      : {nodes}",
+        f"Reason                : {info['reason']}",
+    ]
+    if info["hints"]:
+        lines.append("Hints:")
+        for hint in info["hints"]:
+            lines.append(f"  - {hint}")
+    return "\n".join(lines) + "\n"
+
+
+def build_portal_cmd(
+    *,
+    python_bin: str = sys.executable,
+    script_path: str,
+    listen_host: str = "127.0.0.1",
+    listen_port: int = 6900,
+    upstream_stream_url: str,
+    upstream_files_url: str = "",
+    user: str = "rgbmocap",
+    passwd_file: str,
+    ssl: int | bool = 1,
+    cert: str = "",
+    key: str = "",
+    backend: str = "kasmvnc",
+    title: str = "RGB MoCap Web Studio",
+) -> list[str]:
+    """Build and validate the argv list for ``tools/web_portal_proxy.py``."""
+    if not python_bin:
+        raise ValueError("python_bin must be non-empty")
+    if not script_path:
+        raise ValueError("script_path must be non-empty")
+    if not listen_host:
+        raise ValueError("listen_host must be non-empty")
+    if not user:
+        raise ValueError("user must be non-empty")
+    if not passwd_file:
+        raise ValueError("passwd_file must be non-empty")
+    if not title:
+        raise ValueError("title must be non-empty")
+    if backend not in ("kasmvnc", "selkies"):
+        raise ValueError(f"backend must be 'kasmvnc' or 'selkies', got {backend!r}")
+
+    port_num = _validate_port(listen_port, "listen_port")
+    stream_url = _validate_http_url(upstream_stream_url, "upstream_stream_url")
+    files_url = _validate_http_url(upstream_files_url, "upstream_files_url") if upstream_files_url.strip() else ""
+    ssl_flag = _normalize_flag(ssl, "ssl")
+    if ssl_flag == 1 and (not cert or not key):
+        raise ValueError("ssl=1 requires non-empty --cert and --key")
+
+    argv = [
+        python_bin,
+        "-B",
+        script_path,
+        "--listen-host",
+        listen_host,
+        "--listen-port",
+        str(port_num),
+        "--upstream-stream-url",
+        stream_url,
+    ]
+    if files_url:
+        argv.extend(["--upstream-files-url", files_url])
+    argv.extend(
+        [
+            "--user",
+            user,
+            "--password-file",
+            passwd_file,
+            "--backend",
+            backend,
+            "--title",
+            title,
+        ]
+    )
+    if ssl_flag == 1:
+        argv.extend(["--ssl-cert", cert, "--ssl-key", key])
+    return argv
+
+
 def _emit_argv(argv: Sequence[str], use_nul: bool) -> None:
     if use_nul:
         payload = ("\0".join(argv) + "\0").encode("utf-8") if argv else b""
@@ -580,7 +880,7 @@ def _emit_argv(argv: Sequence[str], use_nul: bool) -> None:
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="web_kiosk_config.py",
-        description="Generate Openbox kiosk configs and validated KasmVNC/Selkies command arrays.",
+        description="Generate Openbox kiosk configs, diagnose GPU rendering, and build Web Kiosk command arrays.",
     )
     sub = parser.add_subparsers(dest="command", required=True)
 
@@ -639,6 +939,25 @@ def _build_parser() -> argparse.ArgumentParser:
     p_selkies.add_argument("--audio-device", default="output.monitor")
     p_selkies.add_argument("--web-root", default="")
     p_selkies.add_argument("--nul", action="store_true", help="Emit NUL-delimited argv.")
+
+    p_portal = sub.add_parser("portal-cmd", help="Emit validated web_portal_proxy.py argv.")
+    p_portal.add_argument("--python", default=sys.executable, dest="python_bin")
+    p_portal.add_argument("--script", required=True, dest="script_path")
+    p_portal.add_argument("--listen-host", default="127.0.0.1")
+    p_portal.add_argument("--listen-port", type=int, default=6900)
+    p_portal.add_argument("--upstream-stream-url", required=True)
+    p_portal.add_argument("--upstream-files-url", default="")
+    p_portal.add_argument("--user", default="rgbmocap")
+    p_portal.add_argument("--passwd-file", required=True)
+    p_portal.add_argument("--ssl", type=int, choices=(0, 1), default=1)
+    p_portal.add_argument("--cert", default="")
+    p_portal.add_argument("--key", default="")
+    p_portal.add_argument("--backend", choices=("kasmvnc", "selkies"), default="kasmvnc")
+    p_portal.add_argument("--title", default="RGB MoCap Web Studio")
+    p_portal.add_argument("--nul", action="store_true", help="Emit NUL-delimited argv.")
+
+    p_diag = sub.add_parser("diagnose-gpu", help="Diagnose GPU/display stack and recommend GL/hw3d settings.")
+    p_diag.add_argument("--json", action="store_true", help="Emit diagnosis as JSON.")
 
     return parser
 
@@ -702,6 +1021,32 @@ def main(argv: Sequence[str] | None = None) -> int:
                 web_root=args.web_root,
             )
             _emit_argv(cmd, args.nul)
+            return 0
+        if args.command == "portal-cmd":
+            cmd = build_portal_cmd(
+                python_bin=args.python_bin,
+                script_path=args.script_path,
+                listen_host=args.listen_host,
+                listen_port=args.listen_port,
+                upstream_stream_url=args.upstream_stream_url,
+                upstream_files_url=args.upstream_files_url,
+                user=args.user,
+                passwd_file=args.passwd_file,
+                ssl=args.ssl,
+                cert=args.cert,
+                key=args.key,
+                backend=args.backend,
+                title=args.title,
+            )
+            _emit_argv(cmd, args.nul)
+            return 0
+        if args.command == "diagnose-gpu":
+            info = diagnose_gpu_rendering()
+            if args.json:
+                sys.stdout.write(json.dumps(info, indent=2) + "\n")
+            else:
+                sys.stdout.write(_format_gpu_diagnosis(info))
+            sys.stdout.flush()
             return 0
         parser.error(f"Unknown command: {args.command}")
     except ValueError as exc:

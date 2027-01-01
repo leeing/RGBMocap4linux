@@ -1,0 +1,23 @@
+services:
+  rgbmocap:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: rgbmocap4linux:latest
+    container_name: rgbmocap
+    shm_size: "8gb"
+    ports:
+      - "6900:6900"
+    volumes:
+      - ./data:/data
+    environment:
+      RGB_MOCAP_DATA: /data
+      WEB_PASSWORD: ${WEB_PASSWORD:-}
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
+    restart: unless-stopped

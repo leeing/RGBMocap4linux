@@ -14,6 +14,11 @@ WEB_LOCALHOST="${WEB_LOCALHOST:-1}"
 WEB_SSL="${WEB_SSL:-1}"
 WEB_GL_DRIVER="${WEB_GL_DRIVER:-auto}"
 WEB_AUTORESTART="${WEB_AUTORESTART:-on-crash}"
+WEB_SINGLE_PORT="${WEB_SINGLE_PORT:-0}"
+WEB_PORTAL_PORT="${WEB_PORTAL_PORT:-}"
+WEB_SYNC_DRIVE_ROOT="${WEB_SYNC_DRIVE_ROOT:-}"
+WEB_RCLONE_REMOTE="${WEB_RCLONE_REMOTE:-}"
+KASMVNC_VERSION="${KASMVNC_VERSION:-1.5.2}"
 
 WEB_DISPLAY=""
 WEB_PORT=""
@@ -21,6 +26,9 @@ FILES_PORT=""
 DISPLAY_SET=0
 PORT_SET=0
 FILES_PORT_SET=0
+PORTAL_PORT_SET=0
+BACKEND_FLAG_SET=0
+[ -n "$WEB_PORTAL_PORT" ] && PORTAL_PORT_SET=1
 
 WEB_GEOMETRY="1920x1080"
 WEB_FPS="60"
@@ -33,6 +41,8 @@ SELKIES_ENCODER="h264enc"
 KASM_PUBLIC_IP="127.0.0.1"
 LAUNCH_APP=1
 DRY_RUN=0
+FOREGROUND=0
+INSTALL_YES=0
 
 # Resolved runtime state
 BACKEND=""
@@ -41,12 +51,19 @@ BACKEND_BIN=""
 KASM_WWW_DIR=""
 XVFB_BIN=""
 BIND_ADDR="127.0.0.1"
+STREAM_BIND_ADDR="127.0.0.1"
+FILES_BIND_ADDR="127.0.0.1"
+PORTAL_BIND_ADDR="127.0.0.1"
 DISPLAY_NUM=""
 KIOSK_SCHEME="https"
 FILES_SCHEME="https"
+PORTAL_SCHEME="https"
 URL_HOST="127.0.0.1"
 KIOSK_URL=""
 FILES_URL=""
+PORTAL_URL=""
+UPSTREAM_STREAM_URL=""
+UPSTREAM_FILES_URL=""
 AUDIO_ACTIVE=0
 PA_SOCK=""
 
@@ -60,6 +77,7 @@ STREAM_PID_FILE=""
 SUP_PID_FILE=""
 AUDIO_PID_FILE=""
 FILES_PID_FILE=""
+PORTAL_PID_FILE=""
 SESSION_ENV_FILE=""
 DISPLAY_LOG=""
 STREAM_LOG=""
@@ -67,50 +85,61 @@ SESSION_LOG=""
 APP_LOG=""
 AUDIO_LOG=""
 FILES_LOG=""
+PORTAL_LOG=""
 OB_RC=""
 OB_MENU=""
 PA_DIR=""
 
 usage() {
     cat <<'EOF'
-Usage: ./rgbmocap-web.sh [start|stop|restart|status|passwd|doctor] [options] [-- <rgbmocap.sh args>]
+Usage: ./rgbmocap-web.sh [start|stop|restart|status|passwd|doctor|install-deps] [options] [-- <rgbmocap.sh args>]
 
 Subcommands:
-  start      Start web desktop backend, Openbox, optional File Bridge, and RGB MoCap (default)
-  stop       Stop the web desktop session and all recorded child processes cleanly
-  restart    Stop and start the web desktop session
-  status     Show live components, listening sockets, OpenGL info, windows, and URLs
-  passwd     Set or update the web password (uses WEB_PASSWORD env or prompts on TTY)
-  doctor     Inspect required/optional host tools, backends, GPU nodes, and install hints
+  start         Start web desktop backend, Openbox, optional File Bridge, optional Portal, and RGB MoCap (default)
+  stop          Stop the web desktop session and all recorded child processes cleanly
+  restart       Stop and start the web desktop session
+  status        Show live components, listening sockets, OpenGL info, windows, and URLs
+  passwd        Set or update the web password (uses WEB_PASSWORD env or prompts on TTY)
+  doctor        Inspect required/optional host tools, backends, GPU rendering profile, disk headroom, and hints
+  install-deps  Install missing Ubuntu/Debian kiosk packages, KasmVNC .deb, and/or Selkies
 
 Options:
-  --backend NAME       auto (default: KasmVNC -> selkies -> selkies-gstreamer) | kasmvnc | selkies
-  --localhost          Bind web and file bridge strictly to 127.0.0.1 (default)
-  --listen-all         Bind web and file bridge to 0.0.0.0 (protected by password auth)
-  --display :N         X11 display number (default: :2 for kasmvnc, :3 for selkies)
-  --port PORT          Web UI / stream port (default: 6901 for kasmvnc, 8080 for selkies)
-  --files-port PORT    File Bridge port (default: WEB_PORT + 1)
-  --no-files           Disable the HTTP/HTTPS File Bridge
-  --geometry WxH       Desktop resolution (default: 1920x1080)
-  --fps N              Target frame rate, 1-240 (default: 60)
-  --http               Disable TLS (serve plain HTTP)
-  --ssl                Enable HTTPS with auto-generated self-signed cert (default)
-  --hw3d               Opt-in KasmVNC DRI3 hardware 3D rendering (default: off)
-  --dri-node PATH      DRI render node for KasmVNC --hw3d (default: /dev/dri/renderD128)
-  --webrtc             Use --mode=webrtc for modern Selkies (default: websockets)
-  --encoder ENC        Selkies video encoder (default: h264enc)
-  --kasm-public-ip IP  Override KasmVNC -PublicIP (default: 127.0.0.1)
-  --no-audio           Disable isolated PulseAudio null sink
-  --no-app             Start desktop session without auto-launching ./rgbmocap.sh
-  --user NAME          Basic/KasmVNC username (default: rgbmocap)
-  --dry-run            Validate config and print planned commands/URLs without making changes
-  -h, --help           Show this help message
+  --backend NAME         auto (default: KasmVNC -> selkies -> selkies-gstreamer) | kasmvnc | selkies | both (install-deps)
+  --localhost            Bind web, file bridge, or portal strictly to 127.0.0.1 (default)
+  --listen-all           Bind external listener (or portal in --single-port mode) to 0.0.0.0 (password protected)
+  --single-port          Run unified authenticated portal proxy on one port (upstreams forced to 127.0.0.1)
+  --portal-port PORT     Portal listen port when --single-port is enabled (default: 6900 for kasmvnc, 8079 for selkies)
+  --foreground           Keep start in the foreground with SIGINT/SIGTERM cleanup (for containers / PID 1)
+  --display :N           X11 display number (default: :2 for kasmvnc, :3 for selkies)
+  --port PORT            Web UI / stream port (default: 6901 for kasmvnc, 8080 for selkies)
+  --files-port PORT      File Bridge port (default: WEB_PORT + 1)
+  --no-files             Disable the HTTP/HTTPS File Bridge
+  --sync-drive-root PATH Optional Google Drive sync root forwarded to File Bridge
+  --rclone-remote REMOTE Optional rclone remote destination forwarded to File Bridge
+  --geometry WxH         Desktop resolution (default: 1920x1080)
+  --fps N                Target frame rate, 1-240 (default: 60)
+  --http                 Disable TLS (serve plain HTTP)
+  --ssl                  Enable HTTPS with auto-generated self-signed cert (default)
+  --hw3d                 Opt-in KasmVNC DRI3 hardware 3D rendering (default: off)
+  --dri-node PATH        DRI render node for KasmVNC --hw3d (default: /dev/dri/renderD128)
+  --webrtc               Use --mode=webrtc for modern Selkies (default: websockets)
+  --encoder ENC          Selkies video encoder (default: h264enc)
+  --kasm-public-ip IP    Override KasmVNC -PublicIP (default: 127.0.0.1)
+  --kasmvnc-version VER  KasmVNC GitHub Release version for install-deps (default: 1.5.2)
+  --yes, -y              Skip confirmation prompt in install-deps
+  --no-audio             Disable isolated PulseAudio null sink
+  --no-app               Start desktop session without auto-launching ./rgbmocap.sh
+  --user NAME            Basic/KasmVNC username (default: rgbmocap)
+  --dry-run              Validate config and print planned commands/URLs without making changes
+  -h, --help             Show this help message
 
 Environment overrides:
   WEB_DIR, RGB_MOCAP_DATA, WEB_BACKEND, WEB_USER, WEB_PASSWORD,
-  WEB_LOCALHOST (1|0|auto), WEB_SSL (1|0), WEB_GL_DRIVER (auto|d3d12|llvmpipe|system),
-  WEB_AUTORESTART (on-crash|always|never), KASMVNC_XVNC, KASMVNC_PASSWD_BIN,
-  KASMVNC_WWW_DIR, KASMVNC_SKIP_VERSION_CHECK, SELKIES_BIN, SELKIES_GSTREAMER_BIN
+  WEB_LOCALHOST (1|0|auto), WEB_SSL (1|0), WEB_SINGLE_PORT (0|1), WEB_PORTAL_PORT,
+  WEB_SYNC_DRIVE_ROOT, WEB_RCLONE_REMOTE, WEB_GL_DRIVER (auto|d3d12|llvmpipe|system),
+  WEB_AUTORESTART (on-crash|always|never), KASMVNC_VERSION, KASMVNC_XVNC,
+  KASMVNC_PASSWD_BIN, KASMVNC_WWW_DIR, KASMVNC_SKIP_VERSION_CHECK, SELKIES_BIN,
+  SELKIES_GSTREAMER_BIN
 EOF
 }
 
@@ -146,7 +175,7 @@ normalize_bool() {
 SUBCOMMAND="start"
 if [ $# -gt 0 ]; then
     case "$1" in
-        start|stop|restart|status|passwd|doctor)
+        start|stop|restart|status|passwd|doctor|install-deps)
             SUBCOMMAND="$1"
             shift
             ;;
@@ -163,6 +192,7 @@ while [ $# -gt 0 ]; do
         --backend)
             require_arg "$1" "$#"
             WEB_BACKEND="${2,,}"
+            BACKEND_FLAG_SET=1
             shift 2
             ;;
         --localhost)
@@ -171,6 +201,20 @@ while [ $# -gt 0 ]; do
             ;;
         --listen-all)
             WEB_LOCALHOST="0"
+            shift
+            ;;
+        --single-port)
+            WEB_SINGLE_PORT="1"
+            shift
+            ;;
+        --portal-port)
+            require_arg "$1" "$#"
+            WEB_PORTAL_PORT="$2"
+            PORTAL_PORT_SET=1
+            shift 2
+            ;;
+        --foreground)
+            FOREGROUND=1
             shift
             ;;
         --display)
@@ -194,6 +238,16 @@ while [ $# -gt 0 ]; do
         --no-files)
             ENABLE_FILES=0
             shift
+            ;;
+        --sync-drive-root)
+            require_arg "$1" "$#"
+            WEB_SYNC_DRIVE_ROOT="$2"
+            shift 2
+            ;;
+        --rclone-remote)
+            require_arg "$1" "$#"
+            WEB_RCLONE_REMOTE="$2"
+            shift 2
             ;;
         --geometry)
             require_arg "$1" "$#"
@@ -236,6 +290,15 @@ while [ $# -gt 0 ]; do
             KASM_PUBLIC_IP="$2"
             shift 2
             ;;
+        --kasmvnc-version)
+            require_arg "$1" "$#"
+            KASMVNC_VERSION="$2"
+            shift 2
+            ;;
+        --yes|-y)
+            INSTALL_YES=1
+            shift
+            ;;
         --no-audio)
             ENABLE_AUDIO=0
             shift
@@ -271,15 +334,34 @@ while [ $# -gt 0 ]; do
 done
 
 WEB_BACKEND="${WEB_BACKEND,,}"
-case "$WEB_BACKEND" in
-    auto|kasmvnc|selkies) ;;
-    *)
-        echo "[rgbmocap-web] Invalid --backend '$WEB_BACKEND' (expected auto, kasmvnc, or selkies)." >&2
+if [ "$SUBCOMMAND" = "install-deps" ]; then
+    if [ "$BACKEND_FLAG_SET" -eq 0 ] && [ "$WEB_BACKEND" = "auto" ]; then
+        WEB_BACKEND="kasmvnc"
+    fi
+    case "$WEB_BACKEND" in
+        kasmvnc|selkies|both) ;;
+        *)
+            echo "[rgbmocap-web] Invalid --backend '$WEB_BACKEND' for install-deps (expected kasmvnc, selkies, or both)." >&2
+            exit 2
+            ;;
+    esac
+    KASMVNC_VERSION="${KASMVNC_VERSION#v}"
+    if ! [[ "$KASMVNC_VERSION" =~ ^[0-9A-Za-z._+-]+$ ]]; then
+        echo "[rgbmocap-web] Invalid --kasmvnc-version '$KASMVNC_VERSION'." >&2
         exit 2
-        ;;
-esac
+    fi
+else
+    case "$WEB_BACKEND" in
+        auto|kasmvnc|selkies) ;;
+        *)
+            echo "[rgbmocap-web] Invalid --backend '$WEB_BACKEND' (expected auto, kasmvnc, or selkies)." >&2
+            exit 2
+            ;;
+    esac
+fi
 
 WEB_SSL="$(normalize_bool WEB_SSL "$WEB_SSL")"
+WEB_SINGLE_PORT="$(normalize_bool WEB_SINGLE_PORT "$WEB_SINGLE_PORT")"
 
 if ! [[ "$WEB_GEOMETRY" =~ ^[0-9]+x[0-9]+$ ]]; then
     echo "[rgbmocap-web] Invalid --geometry '$WEB_GEOMETRY' (expected WxH, e.g. 1920x1080)." >&2
@@ -353,6 +435,11 @@ if [ "$FILES_PORT_SET" -eq 1 ] && ! is_uint_in_range "$FILES_PORT" 1 65535; then
     exit 2
 fi
 
+if [ "$PORTAL_PORT_SET" -eq 1 ] && ! is_uint_in_range "$WEB_PORTAL_PORT" 1 65535; then
+    echo "[rgbmocap-web] Invalid --portal-port '$WEB_PORTAL_PORT' (expected 1..65535)." >&2
+    exit 2
+fi
+
 PASSWD_FILE="$WEB_DIR/password"
 KASMVNC_PASSWD_FILE="$WEB_DIR/kasmpasswd"
 TLS_DIR="$WEB_DIR/tls"
@@ -366,6 +453,7 @@ set_display_paths() {
     SUP_PID_FILE="$WEB_DIR/rgbmocap-web-supervisor-${dnum}.pid"
     AUDIO_PID_FILE="$WEB_DIR/rgbmocap-web-audio-${dnum}.pid"
     FILES_PID_FILE="$WEB_DIR/rgbmocap-web-files-${dnum}.pid"
+    PORTAL_PID_FILE="$WEB_DIR/rgbmocap-web-portal-${dnum}.pid"
     SESSION_ENV_FILE="$WEB_DIR/session-${dnum}.env"
     DISPLAY_LOG="$WEB_DIR/rgbmocap-web-display-${dnum}.log"
     STREAM_LOG="$WEB_DIR/rgbmocap-web-stream-${dnum}.log"
@@ -373,6 +461,7 @@ set_display_paths() {
     APP_LOG="$WEB_DIR/rgbmocap-web-app-${dnum}.log"
     AUDIO_LOG="$WEB_DIR/rgbmocap-web-audio-${dnum}.log"
     FILES_LOG="$WEB_DIR/rgbmocap-web-files-${dnum}.log"
+    PORTAL_LOG="$WEB_DIR/rgbmocap-web-portal-${dnum}.log"
     OB_RC="$WEB_DIR/rgbmocap-openbox-rc-${dnum}.xml"
     OB_MENU="$WEB_DIR/rgbmocap-openbox-menu-${dnum}.xml"
     PA_DIR="$WEB_DIR/pulse-${dnum}"
@@ -651,6 +740,27 @@ apply_backend_defaults() {
             exit 2
         fi
     fi
+    if [ "$PORTAL_PORT_SET" -eq 0 ]; then
+        if [ "$BACKEND" = "kasmvnc" ]; then
+            WEB_PORTAL_PORT="6900"
+        else
+            WEB_PORTAL_PORT="8079"
+        fi
+    fi
+    if [ "$WEB_SINGLE_PORT" -eq 1 ]; then
+        if ! is_uint_in_range "$WEB_PORTAL_PORT" 1 65535; then
+            echo "[rgbmocap-web] Invalid portal port '$WEB_PORTAL_PORT' (use --portal-port 1..65535)." >&2
+            exit 2
+        fi
+        if [ "$WEB_PORTAL_PORT" -eq "$WEB_PORT" ]; then
+            echo "[rgbmocap-web] Error: --portal-port and --port must differ (both are ${WEB_PORTAL_PORT})." >&2
+            exit 2
+        fi
+        if [ "$ENABLE_FILES" -eq 1 ] && [ "$WEB_PORTAL_PORT" -eq "$FILES_PORT" ]; then
+            echo "[rgbmocap-web] Error: --portal-port and --files-port must differ (both are ${WEB_PORTAL_PORT})." >&2
+            exit 2
+        fi
+    fi
     set_display_paths "$DISPLAY_NUM"
 }
 
@@ -668,6 +778,7 @@ compute_urls() {
 
     if [ "$WEB_SSL" -eq 1 ]; then
         FILES_SCHEME="https"
+        PORTAL_SCHEME="https"
         if [ "$BACKEND" = "selkies" ] && [ "$SELKIES_VARIANT" = "gstreamer" ]; then
             KIOSK_SCHEME="http"
         else
@@ -675,11 +786,29 @@ compute_urls() {
         fi
     else
         FILES_SCHEME="http"
+        PORTAL_SCHEME="http"
         KIOSK_SCHEME="http"
     fi
 
-    KIOSK_URL="${KIOSK_SCHEME}://${URL_HOST}:${WEB_PORT}/"
-    FILES_URL="${FILES_SCHEME}://${URL_HOST}:${FILES_PORT}/"
+    if [ "$WEB_SINGLE_PORT" -eq 1 ]; then
+        STREAM_BIND_ADDR="127.0.0.1"
+        FILES_BIND_ADDR="127.0.0.1"
+        PORTAL_BIND_ADDR="$BIND_ADDR"
+        UPSTREAM_STREAM_URL="${KIOSK_SCHEME}://127.0.0.1:${WEB_PORT}/"
+        UPSTREAM_FILES_URL="${FILES_SCHEME}://127.0.0.1:${FILES_PORT}/"
+        PORTAL_URL="${PORTAL_SCHEME}://${URL_HOST}:${WEB_PORTAL_PORT}/_portal/"
+        KIOSK_URL="$PORTAL_URL"
+        FILES_URL="${PORTAL_SCHEME}://${URL_HOST}:${WEB_PORTAL_PORT}/_files/"
+    else
+        STREAM_BIND_ADDR="$BIND_ADDR"
+        FILES_BIND_ADDR="$BIND_ADDR"
+        PORTAL_BIND_ADDR=""
+        UPSTREAM_STREAM_URL=""
+        UPSTREAM_FILES_URL=""
+        PORTAL_URL=""
+        KIOSK_URL="${KIOSK_SCHEME}://${URL_HOST}:${WEB_PORT}/"
+        FILES_URL="${FILES_SCHEME}://${URL_HOST}:${FILES_PORT}/"
+    fi
 }
 
 generate_password() {
@@ -919,7 +1048,7 @@ build_stream_cmd() {
             --xvnc "$BACKEND_BIN"
             --display "$WEB_DISPLAY"
             --geometry "$WEB_GEOMETRY"
-            --bind "$BIND_ADDR"
+            --bind "$STREAM_BIND_ADDR"
             --port "$WEB_PORT"
             --www "$KASM_WWW_DIR"
             --passwd-file "$KASMVNC_PASSWD_FILE"
@@ -945,7 +1074,7 @@ build_stream_cmd() {
             python3 -B "$ROOT/tools/web_kiosk_config.py" selkies-cmd
             --variant "$SELKIES_VARIANT"
             --bin "$BACKEND_BIN"
-            --bind "$BIND_ADDR"
+            --bind "$STREAM_BIND_ADDR"
             --port "$WEB_PORT"
             --user "$WEB_USER"
             --passwd-file "$PASSWD_FILE"
@@ -971,15 +1100,61 @@ build_files_cmd() {
     local -n _bfc_out="$1"
     _bfc_out=(
         python3 -B "$ROOT/tools/web_file_bridge.py"
-        --host "$BIND_ADDR"
+        --host "$FILES_BIND_ADDR"
         --port "$FILES_PORT"
         --data-root "$RGB_MOCAP_DATA"
         --user "$WEB_USER"
         --password-file "$PASSWD_FILE"
         --kiosk-url "$KIOSK_URL"
     )
+    if [ "$WEB_SINGLE_PORT" -eq 1 ]; then
+        _bfc_out+=(--base-path /_files)
+    fi
+    if [ -n "$WEB_SYNC_DRIVE_ROOT" ]; then
+        _bfc_out+=(--sync-drive-root "$WEB_SYNC_DRIVE_ROOT")
+    fi
+    if [ -n "$WEB_RCLONE_REMOTE" ]; then
+        _bfc_out+=(--rclone-remote "$WEB_RCLONE_REMOTE")
+    fi
     if [ "$WEB_SSL" -eq 1 ]; then
         _bfc_out+=(--cert "$TLS_CERT" --key "$TLS_KEY")
+    fi
+}
+
+build_portal_cmd() {
+    local -n _bpc_out="$1"
+    if [ ! -f "$ROOT/tools/web_kiosk_config.py" ]; then
+        echo "[rgbmocap-web] Error: Missing helper $ROOT/tools/web_kiosk_config.py." >&2
+        exit 1
+    fi
+    if ! command -v python3 >/dev/null 2>&1; then
+        echo "[rgbmocap-web] Error: 'python3' not found." >&2
+        exit 1
+    fi
+    local py_bin
+    py_bin="$(command -v python3 2>/dev/null || echo python3)"
+    local args=(
+        python3 -B "$ROOT/tools/web_kiosk_config.py" portal-cmd
+        --python "$py_bin"
+        --script "$ROOT/tools/web_portal_proxy.py"
+        --listen-host "$PORTAL_BIND_ADDR"
+        --listen-port "$WEB_PORTAL_PORT"
+        --upstream-stream-url "$UPSTREAM_STREAM_URL"
+        --user "$WEB_USER"
+        --passwd-file "$PASSWD_FILE"
+        --ssl "$WEB_SSL"
+        --backend "$BACKEND"
+    )
+    if [ "$ENABLE_FILES" -eq 1 ]; then
+        args+=(--upstream-files-url "$UPSTREAM_FILES_URL")
+    fi
+    if [ "$WEB_SSL" -eq 1 ]; then
+        args+=(--cert "$TLS_CERT" --key "$TLS_KEY")
+    fi
+    args+=(--nul)
+    if ! read_nul_cmd _bpc_out "${args[@]}"; then
+        echo "[rgbmocap-web] Error: Failed to build portal proxy command via tools/web_kiosk_config.py." >&2
+        exit 1
     fi
 }
 
@@ -990,6 +1165,24 @@ port_is_listening() {
         return $?
     fi
     return 1
+}
+
+check_loopback_health() {
+    local url="$1"
+    python3 -B - "$url" <<'PYEOF'
+import ssl
+import sys
+import urllib.request
+
+url = sys.argv[1]
+ctx = ssl._create_unverified_context() if url.startswith("https://") else None
+req = urllib.request.Request(url, method="GET")
+try:
+    with urllib.request.urlopen(req, timeout=2.0, context=ctx) as resp:
+        raise SystemExit(0 if resp.status == 200 else 1)
+except Exception:
+    raise SystemExit(1)
+PYEOF
 }
 
 wait_for_x11() {
@@ -1033,18 +1226,30 @@ wait_for_service() {
     local port="$2"
     local log_file="$3"
     local label="$4"
-    local i
-    for i in $(seq 1 30); do
+    local health_url="${5:-}"
+    local i max_tries=30
+    [ -n "$health_url" ] && max_tries=50
+    for i in $(seq 1 "$max_tries"); do
         if ! kill -0 "$pid" 2>/dev/null; then
             echo "[rgbmocap-web] Error: ${label} exited early. Log output:" >&2
             [ -f "$log_file" ] && tail -n 50 "$log_file" >&2 || true
             return 1
         fi
-        if port_is_listening "$port"; then
+        if [ -n "$health_url" ]; then
+            if { ! command -v ss >/dev/null 2>&1 || port_is_listening "$port"; } \
+                && check_loopback_health "$health_url" >/dev/null 2>&1; then
+                return 0
+            fi
+        elif port_is_listening "$port"; then
             return 0
         fi
         sleep 0.1
     done
+    if [ -n "$health_url" ]; then
+        echo "[rgbmocap-web] Error: Timed out waiting for ${label} health check (${health_url}). Log output:" >&2
+        [ -f "$log_file" ] && tail -n 50 "$log_file" >&2 || true
+        return 1
+    fi
     return 0
 }
 
@@ -1125,6 +1330,9 @@ write_session_env() {
             printf 'ENABLE_FILES=%s\n' "$ENABLE_FILES"
             printf 'ENABLE_AUDIO=%s\n' "$AUDIO_ACTIVE"
             printf 'RGB_MOCAP_DATA=%s\n' "$RGB_MOCAP_DATA"
+            printf 'SINGLE_PORT=%s\n' "$WEB_SINGLE_PORT"
+            printf 'PORTAL_PORT=%s\n' "$([ "$WEB_SINGLE_PORT" -eq 1 ] && echo "$WEB_PORTAL_PORT" || echo "")"
+            printf 'PORTAL_URL=%s\n' "$PORTAL_URL"
         } > "$tmp_env"
     )
     chmod 600 "$tmp_env"
@@ -1150,6 +1358,9 @@ load_session_env() {
             ENABLE_FILES)    S_ENABLE_FILES="$val" ;;
             ENABLE_AUDIO)    S_ENABLE_AUDIO="$val" ;;
             RGB_MOCAP_DATA)  S_DATA_ROOT="$val" ;;
+            SINGLE_PORT)     S_SINGLE_PORT="$val" ;;
+            PORTAL_PORT)     S_PORTAL_PORT="$val" ;;
+            PORTAL_URL)      S_PORTAL_URL="$val" ;;
         esac
     done < "$env_file"
     return 0
@@ -1221,6 +1432,7 @@ stop_pid_file() {
 
 cleanup_display_procs() {
     local dnum="$1"
+    local prev_portal="$PORTAL_PID_FILE"
     local prev_files="$FILES_PID_FILE"
     local prev_stream="$STREAM_PID_FILE"
     local prev_sup="$SUP_PID_FILE"
@@ -1231,6 +1443,7 @@ cleanup_display_procs() {
     set_display_paths "$dnum"
 
     local stopped=0
+    stop_pid_file "$PORTAL_PID_FILE" && stopped=1 || true
     stop_pid_file "$FILES_PID_FILE" && stopped=1 || true
     stop_pid_file "$STREAM_PID_FILE" && stopped=1 || true
     stop_pid_file "$SUP_PID_FILE" && stopped=1 || true
@@ -1241,6 +1454,7 @@ cleanup_display_procs() {
         rm -rf "$PA_DIR"
     fi
 
+    PORTAL_PID_FILE="$prev_portal"
     FILES_PID_FILE="$prev_files"
     STREAM_PID_FILE="$prev_stream"
     SUP_PID_FILE="$prev_sup"
@@ -1258,6 +1472,7 @@ stop_web() {
     local S_BACKEND="" S_SELKIES_VARIANT="" S_DISPLAY=":$dnum" S_DISPLAY_NUM="$dnum"
     local S_BIND_ADDR="" S_WEB_PORT="" S_FILES_PORT="" S_WEB_SSL="" S_WEB_USER=""
     local S_ENABLE_FILES="" S_ENABLE_AUDIO="" S_DATA_ROOT=""
+    local S_SINGLE_PORT="" S_PORTAL_PORT="" S_PORTAL_URL=""
 
     load_session_env "$WEB_DIR/session-${dnum}.env" || true
     if [ -n "$S_DISPLAY_NUM" ]; then
@@ -1267,6 +1482,7 @@ stop_web() {
     if cleanup_display_procs "$dnum"; then
         local detail="${S_DISPLAY}"
         [ -n "$S_BACKEND" ] && detail="${S_BACKEND} on ${detail}"
+        [ "${S_SINGLE_PORT:-0}" = "1" ] && [ -n "$S_PORTAL_PORT" ] && detail="${detail}, portal :${S_PORTAL_PORT}"
         [ -n "$S_WEB_PORT" ] && detail="${detail}, web :${S_WEB_PORT}"
         [ "${S_ENABLE_FILES:-0}" = "1" ] && [ -n "$S_FILES_PORT" ] && detail="${detail}, files :${S_FILES_PORT}"
         echo "[rgbmocap-web] Stopped web session (${detail})."
@@ -1287,11 +1503,15 @@ print_connection_info() {
     local user="$9"
     local data_root="${10}"
     local a_enabled="${11}"
+    local single_port="${12:-0}"
+    local portal_port="${13:-}"
+    local portal_url="${14:-}"
 
     detect_ips
-    local f_scheme="http" k_scheme="http"
+    local f_scheme="http" k_scheme="http" p_scheme="http"
     if [ "$ssl_flag" = "1" ]; then
         f_scheme="https"
+        p_scheme="https"
         if [ "$b_name" = "selkies" ] && [ "$b_variant" = "gstreamer" ]; then
             k_scheme="http"
         else
@@ -1304,15 +1524,27 @@ print_connection_info() {
 
     local local_url="${k_scheme}://127.0.0.1:${wport}/"
     local local_furl="${f_scheme}://127.0.0.1:${fport}/"
+    local local_portal_url=""
+    [ -n "$portal_port" ] && local_portal_url="${p_scheme}://127.0.0.1:${portal_port}/_portal/"
     local ssh_target="${TS_IP:-${LAN_IP:-<server-ip>}}"
 
     echo "----------------------------------------------------------------------"
     echo "RGB MoCap Web Desktop (${label})"
-    echo "  Display / Bind : ${disp} -> ${bind}:${wport} (${WEB_GEOMETRY}, ${WEB_FPS} fps, TLS=$([ "$ssl_flag" = "1" ] && echo on || echo off))"
-    if [ "$f_enabled" = "1" ]; then
-        echo "  File Bridge    : ${bind}:${fport} -> ${data_root}"
+    if [ "$single_port" = "1" ]; then
+        echo "  Portal         : ${bind}:${portal_port} -> /_portal/ (TLS=$([ "$ssl_flag" = "1" ] && echo on || echo off))"
+        echo "  Display / Bind : ${disp} -> 127.0.0.1:${wport} (internal loopback, ${WEB_GEOMETRY}, ${WEB_FPS} fps, TLS=$([ "$k_scheme" = "https" ] && echo on || echo off))"
+        if [ "$f_enabled" = "1" ]; then
+            echo "  File Bridge    : 127.0.0.1:${fport} -> ${data_root} (internal loopback, proxied at /_files/)"
+        else
+            echo "  File Bridge    : disabled"
+        fi
     else
-        echo "  File Bridge    : disabled"
+        echo "  Display / Bind : ${disp} -> ${bind}:${wport} (${WEB_GEOMETRY}, ${WEB_FPS} fps, TLS=$([ "$ssl_flag" = "1" ] && echo on || echo off))"
+        if [ "$f_enabled" = "1" ]; then
+            echo "  File Bridge    : ${bind}:${fport} -> ${data_root}"
+        else
+            echo "  File Bridge    : disabled"
+        fi
     fi
     echo "  Audio Sink     : $([ "$a_enabled" = "1" ] && echo rgbmocap_out || echo disabled)"
     echo "  Username       : ${user}"
@@ -1322,23 +1554,40 @@ print_connection_info() {
     fi
     echo ""
     echo "Connect from browser:"
-    echo "  *) Local / loopback               : ${local_url}"
-    [ "$f_enabled" = "1" ] && echo "     File Bridge                    : ${local_furl}"
-    if [ "$bind" = "0.0.0.0" ] && [ -n "$TS_IP" ]; then
-        echo "  *) Tailscale                      : ${k_scheme}://${TS_IP}:${wport}/"
-        [ "$f_enabled" = "1" ] && echo "     File Bridge (Tailscale)        : ${f_scheme}://${TS_IP}:${fport}/"
-    fi
-    if [ "$bind" = "0.0.0.0" ] && [ -n "$LAN_IP" ]; then
-        echo "  *) Direct LAN / WSL2              : ${k_scheme}://${LAN_IP}:${wport}/"
-        [ "$f_enabled" = "1" ] && echo "     File Bridge (LAN)              : ${f_scheme}://${LAN_IP}:${fport}/"
-    fi
-    if [ "$f_enabled" = "1" ]; then
-        echo "  *) Via SSH Tunnel                 : ssh -L ${wport}:127.0.0.1:${wport} -L ${fport}:127.0.0.1:${fport} <user>@${ssh_target}"
+    if [ "$single_port" = "1" ]; then
+        echo "  *) Unified Portal (local)         : ${local_portal_url}"
+        if [ "$bind" = "0.0.0.0" ] && [ -n "$TS_IP" ]; then
+            echo "  *) Unified Portal (Tailscale)     : ${p_scheme}://${TS_IP}:${portal_port}/_portal/"
+        fi
+        if [ "$bind" = "0.0.0.0" ] && [ -n "$LAN_IP" ]; then
+            echo "  *) Unified Portal (LAN / WSL2)    : ${p_scheme}://${LAN_IP}:${portal_port}/_portal/"
+        fi
+        if [ -n "$portal_url" ] && [ "$portal_url" != "$local_portal_url" ]; then
+            echo "  *) Active Portal URL              : ${portal_url}"
+        fi
+        echo "  *) Via SSH Tunnel (single-port)   : ssh -L ${portal_port}:127.0.0.1:${portal_port} <user>@${ssh_target}"
+        if [ "$ssl_flag" = "1" ]; then
+            echo "  Note: First visit shows a browser warning for the self-signed certificate."
+        fi
     else
-        echo "  *) Via SSH Tunnel                 : ssh -L ${wport}:127.0.0.1:${wport} <user>@${ssh_target}"
-    fi
-    if [ "$ssl_flag" = "1" ] && [ "$k_scheme" = "https" ]; then
-        echo "  Note: First visit shows a browser warning for the self-signed certificate."
+        echo "  *) Local / loopback               : ${local_url}"
+        [ "$f_enabled" = "1" ] && echo "     File Bridge                    : ${local_furl}"
+        if [ "$bind" = "0.0.0.0" ] && [ -n "$TS_IP" ]; then
+            echo "  *) Tailscale                      : ${k_scheme}://${TS_IP}:${wport}/"
+            [ "$f_enabled" = "1" ] && echo "     File Bridge (Tailscale)        : ${f_scheme}://${TS_IP}:${fport}/"
+        fi
+        if [ "$bind" = "0.0.0.0" ] && [ -n "$LAN_IP" ]; then
+            echo "  *) Direct LAN / WSL2              : ${k_scheme}://${LAN_IP}:${wport}/"
+            [ "$f_enabled" = "1" ] && echo "     File Bridge (LAN)              : ${f_scheme}://${LAN_IP}:${fport}/"
+        fi
+        if [ "$f_enabled" = "1" ]; then
+            echo "  *) Via SSH Tunnel                 : ssh -L ${wport}:127.0.0.1:${wport} -L ${fport}:127.0.0.1:${fport} <user>@${ssh_target}"
+        else
+            echo "  *) Via SSH Tunnel                 : ssh -L ${wport}:127.0.0.1:${wport} <user>@${ssh_target}"
+        fi
+        if [ "$ssl_flag" = "1" ] && [ "$k_scheme" = "https" ]; then
+            echo "  Note: First visit shows a browser warning for the self-signed certificate."
+        fi
     fi
     echo "----------------------------------------------------------------------"
 }
@@ -1390,8 +1639,10 @@ run_dry_run() {
     echo "[rgbmocap-web] DRY RUN (no files created, no processes started)"
     echo "  Backend        : ${BACKEND}${SELKIES_VARIANT:+ ($SELKIES_VARIANT)}"
     echo "  Display        : ${WEB_DISPLAY} (${WEB_GEOMETRY}, ${WEB_FPS} fps)"
-    echo "  Bind / Port    : ${BIND_ADDR}:${WEB_PORT} (${KIOSK_SCHEME})"
-    echo "  Files Port     : $([ "$ENABLE_FILES" -eq 1 ] && echo "${BIND_ADDR}:${FILES_PORT} (${FILES_SCHEME})" || echo disabled)"
+    echo "  Single-Port    : $([ "$WEB_SINGLE_PORT" -eq 1 ] && echo "on (${PORTAL_BIND_ADDR}:${WEB_PORTAL_PORT} -> /_portal/, ${PORTAL_SCHEME})" || echo off)"
+    echo "  Bind / Port    : ${STREAM_BIND_ADDR}:${WEB_PORT} (${KIOSK_SCHEME})"
+    echo "  Files Port     : $([ "$ENABLE_FILES" -eq 1 ] && echo "${FILES_BIND_ADDR}:${FILES_PORT} (${FILES_SCHEME})" || echo disabled)"
+    echo "  Foreground     : $([ "$FOREGROUND" -eq 1 ] && echo "on (SIGTERM/SIGINT trap + monitor loop)" || echo off)"
     echo "  Data Root      : ${RGB_MOCAP_DATA}"
     echo "  Web Dir        : ${WEB_DIR}"
     echo "  TLS            : $([ "$WEB_SSL" -eq 1 ] && echo "self-signed ($TLS_CERT, $TLS_KEY)" || echo disabled)"
@@ -1420,9 +1671,15 @@ run_dry_run() {
         build_files_cmd files_cmd
         echo "  File Bridge    : $(format_cmd "${files_cmd[@]}")"
     fi
+    if [ "$WEB_SINGLE_PORT" -eq 1 ]; then
+        local portal_cmd=()
+        build_portal_cmd portal_cmd
+        echo "  Portal Proxy   : $(format_cmd "${portal_cmd[@]}")"
+    fi
     echo ""
     print_connection_info "$BACKEND" "$SELKIES_VARIANT" "$WEB_DISPLAY" "$BIND_ADDR" \
-        "$WEB_PORT" "$FILES_PORT" "$ENABLE_FILES" "$WEB_SSL" "$WEB_USER" "$RGB_MOCAP_DATA" "$audio_plan"
+        "$WEB_PORT" "$FILES_PORT" "$ENABLE_FILES" "$WEB_SSL" "$WEB_USER" "$RGB_MOCAP_DATA" "$audio_plan" \
+        "$WEB_SINGLE_PORT" "$WEB_PORTAL_PORT" "$PORTAL_URL"
 }
 
 start_web() {
@@ -1445,6 +1702,10 @@ start_web() {
     fi
     if [ "$ENABLE_FILES" -eq 1 ] && [ ! -f "$ROOT/tools/web_file_bridge.py" ]; then
         echo "[rgbmocap-web] Error: Missing helper $ROOT/tools/web_file_bridge.py." >&2
+        exit 1
+    fi
+    if [ "$WEB_SINGLE_PORT" -eq 1 ] && [ ! -f "$ROOT/tools/web_portal_proxy.py" ]; then
+        echo "[rgbmocap-web] Error: Missing helper $ROOT/tools/web_portal_proxy.py." >&2
         exit 1
     fi
     if ! command -v openbox >/dev/null 2>&1; then
@@ -1473,9 +1734,11 @@ start_web() {
         local S_DISPLAY_NUM="$DISPLAY_NUM" S_BIND_ADDR="$BIND_ADDR" S_WEB_PORT="$WEB_PORT"
         local S_FILES_PORT="$FILES_PORT" S_WEB_SSL="$WEB_SSL" S_WEB_USER="$WEB_USER"
         local S_ENABLE_FILES="$ENABLE_FILES" S_ENABLE_AUDIO="$ENABLE_AUDIO" S_DATA_ROOT="$RGB_MOCAP_DATA"
+        local S_SINGLE_PORT="$WEB_SINGLE_PORT" S_PORTAL_PORT="$WEB_PORTAL_PORT" S_PORTAL_URL="$PORTAL_URL"
         load_session_env "$SESSION_ENV_FILE" || true
         print_connection_info "$S_BACKEND" "$S_SELKIES_VARIANT" "$S_DISPLAY" "$S_BIND_ADDR" \
-            "$S_WEB_PORT" "$S_FILES_PORT" "$S_ENABLE_FILES" "$S_WEB_SSL" "$S_WEB_USER" "$S_DATA_ROOT" "$S_ENABLE_AUDIO"
+            "$S_WEB_PORT" "$S_FILES_PORT" "$S_ENABLE_FILES" "$S_WEB_SSL" "$S_WEB_USER" "$S_DATA_ROOT" "$S_ENABLE_AUDIO" \
+            "$S_SINGLE_PORT" "$S_PORTAL_PORT" "$S_PORTAL_URL"
         return 0
     fi
 
@@ -1495,6 +1758,9 @@ start_web() {
     : > "$STREAM_LOG"
     : > "$SESSION_LOG"
     : > "$FILES_LOG"
+    if [ "$WEB_SINGLE_PORT" -eq 1 ]; then
+        : > "$PORTAL_LOG"
+    fi
 
     start_audio_if_enabled
 
@@ -1554,6 +1820,19 @@ start_web() {
         local fpid=$!
         echo "$fpid" > "$FILES_PID_FILE"
         if ! wait_for_service "$fpid" "$FILES_PORT" "$FILES_LOG" "File Bridge"; then
+            cleanup_display_procs "$DISPLAY_NUM" || true
+            exit 1
+        fi
+    fi
+
+    if [ "$WEB_SINGLE_PORT" -eq 1 ]; then
+        local portal_cmd=()
+        build_portal_cmd portal_cmd
+        setsid "${portal_cmd[@]}" </dev/null >>"$PORTAL_LOG" 2>&1 &
+        local ppid=$!
+        echo "$ppid" > "$PORTAL_PID_FILE"
+        if ! wait_for_service "$ppid" "$WEB_PORTAL_PORT" "$PORTAL_LOG" "Web Portal Proxy" \
+            "${PORTAL_SCHEME}://127.0.0.1:${WEB_PORTAL_PORT}/_portal/healthz"; then
             cleanup_display_procs "$DISPLAY_NUM" || true
             exit 1
         fi
@@ -1619,10 +1898,53 @@ start_web() {
         "${APP_ARGS[@]+"${APP_ARGS[@]}"}" </dev/null >>"$SESSION_LOG" 2>&1 &
     echo "$!" > "$SUP_PID_FILE"
 
+    if [ "$FOREGROUND" -eq 1 ]; then
+        _FG_SLEEP_PID=""
+        _foreground_stop() {
+            trap - INT TERM
+            if [ -n "${_FG_SLEEP_PID:-}" ]; then
+                kill "$_FG_SLEEP_PID" 2>/dev/null || true
+            fi
+            WEB_DISPLAY=":$DISPLAY_NUM" DISPLAY_SET=1 stop_web
+            exit 0
+        }
+        trap '_foreground_stop' INT TERM
+    fi
+
     write_session_env
     sleep 0.5
     print_connection_info "$BACKEND" "$SELKIES_VARIANT" "$WEB_DISPLAY" "$BIND_ADDR" \
-        "$WEB_PORT" "$FILES_PORT" "$ENABLE_FILES" "$WEB_SSL" "$WEB_USER" "$RGB_MOCAP_DATA" "$AUDIO_ACTIVE"
+        "$WEB_PORT" "$FILES_PORT" "$ENABLE_FILES" "$WEB_SSL" "$WEB_USER" "$RGB_MOCAP_DATA" "$AUDIO_ACTIVE" \
+        "$WEB_SINGLE_PORT" "$WEB_PORTAL_PORT" "$PORTAL_URL"
+
+    if [ "$FOREGROUND" -eq 1 ]; then
+        echo "[rgbmocap-web] Running in foreground (PID $$, SIGTERM/SIGINT to stop)."
+        local monitor_rc=0
+        while true; do
+            if ! pid_alive "$DISPLAY_PID_FILE" >/dev/null 2>&1; then
+                echo "[rgbmocap-web] Error: Display server exited unexpectedly." >&2
+                monitor_rc=1
+                break
+            fi
+            if [ "$BACKEND" = "selkies" ] && ! pid_alive "$STREAM_PID_FILE" >/dev/null 2>&1; then
+                echo "[rgbmocap-web] Error: Selkies stream backend exited unexpectedly." >&2
+                monitor_rc=1
+                break
+            fi
+            if [ "$WEB_SINGLE_PORT" -eq 1 ] && ! pid_alive "$PORTAL_PID_FILE" >/dev/null 2>&1; then
+                echo "[rgbmocap-web] Error: Web Portal Proxy exited unexpectedly." >&2
+                monitor_rc=1
+                break
+            fi
+            sleep 1 &
+            _FG_SLEEP_PID=$!
+            wait "$_FG_SLEEP_PID" 2>/dev/null || true
+            _FG_SLEEP_PID=""
+        done
+        trap - INT TERM
+        WEB_DISPLAY=":$DISPLAY_NUM" DISPLAY_SET=1 stop_web
+        exit "$monitor_rc"
+    fi
 }
 
 show_component_state() {
@@ -1643,6 +1965,7 @@ status_web() {
     local S_BACKEND="" S_SELKIES_VARIANT="" S_DISPLAY=":$dnum" S_DISPLAY_NUM="$dnum"
     local S_BIND_ADDR="127.0.0.1" S_WEB_PORT="" S_FILES_PORT="" S_WEB_SSL="$WEB_SSL"
     local S_WEB_USER="$WEB_USER" S_ENABLE_FILES="$ENABLE_FILES" S_ENABLE_AUDIO=0 S_DATA_ROOT="$RGB_MOCAP_DATA"
+    local S_SINGLE_PORT="0" S_PORTAL_PORT="" S_PORTAL_URL=""
 
     load_session_env "$WEB_DIR/session-${dnum}.env" || true
     if [ -n "$S_DISPLAY_NUM" ]; then
@@ -1672,6 +1995,9 @@ status_web() {
     if [ -z "$S_FILES_PORT" ]; then
         S_FILES_PORT="$((S_WEB_PORT + 1))"
     fi
+    if [ "$S_SINGLE_PORT" = "1" ] && [ -z "$S_PORTAL_PORT" ]; then
+        [ "$S_BACKEND" = "kasmvnc" ] && S_PORTAL_PORT="6900" || S_PORTAL_PORT="8079"
+    fi
 
     echo "[rgbmocap-web] Status: RUNNING (${S_BACKEND}${S_SELKIES_VARIANT:+ ($S_SELKIES_VARIANT)} on ${S_DISPLAY}, PID ${dpid})"
     show_component_state "Display" "$DISPLAY_PID_FILE" || true
@@ -1681,10 +2007,16 @@ status_web() {
     show_component_state "Supervisor" "$SUP_PID_FILE" || true
     show_component_state "Audio" "$AUDIO_PID_FILE" || true
     show_component_state "File Bridge" "$FILES_PID_FILE" || true
+    if [ "$S_SINGLE_PORT" = "1" ]; then
+        show_component_state "Portal Proxy" "$PORTAL_PID_FILE" || true
+    fi
 
     local port_pat="$S_WEB_PORT"
     if [ "$S_ENABLE_FILES" = "1" ]; then
-        port_pat="${S_WEB_PORT}|${S_FILES_PORT}"
+        port_pat="${port_pat}|${S_FILES_PORT}"
+    fi
+    if [ "$S_SINGLE_PORT" = "1" ] && [ -n "$S_PORTAL_PORT" ]; then
+        port_pat="${port_pat}|${S_PORTAL_PORT}"
     fi
     if command -v ss >/dev/null 2>&1; then
         ss -tlnp 2>/dev/null | grep -E ":(${port_pat})\b" | sed 's/^/  Socket         : /' || true
@@ -1699,7 +2031,8 @@ status_web() {
     fi
 
     print_connection_info "$S_BACKEND" "$S_SELKIES_VARIANT" "$S_DISPLAY" "$S_BIND_ADDR" \
-        "$S_WEB_PORT" "$S_FILES_PORT" "$S_ENABLE_FILES" "$S_WEB_SSL" "$S_WEB_USER" "$S_DATA_ROOT" "$S_ENABLE_AUDIO"
+        "$S_WEB_PORT" "$S_FILES_PORT" "$S_ENABLE_FILES" "$S_WEB_SSL" "$S_WEB_USER" "$S_DATA_ROOT" "$S_ENABLE_AUDIO" \
+        "$S_SINGLE_PORT" "$S_PORTAL_PORT" "$S_PORTAL_URL"
 }
 
 check_tool() {
@@ -1711,6 +2044,29 @@ check_tool() {
     fi
     printf '  [MISS] %-22s not found\n' "$label"
     return 1
+}
+
+print_disk_headroom() {
+    local label="$1"
+    local target="$2"
+    local probe="$target"
+    while [ ! -e "$probe" ] && [ "$probe" != "/" ] && [ -n "$probe" ]; do
+        probe="$(dirname "$probe")"
+    done
+    [ -e "$probe" ] || probe="/"
+    if command -v df >/dev/null 2>&1; then
+        local df_line=""
+        df_line="$(df -h "$probe" 2>/dev/null | tail -n 1 || true)"
+        if [ -n "$df_line" ]; then
+            if [ "$probe" != "$target" ]; then
+                printf '  %-12s %s -> %s (nearest existing: %s)\n' "$label" "$target" "$df_line" "$probe"
+            else
+                printf '  %-12s %s -> %s\n' "$label" "$target" "$df_line"
+            fi
+            return 0
+        fi
+    fi
+    printf '  %-12s %s (df unavailable)\n' "$label" "$target"
 }
 
 doctor_web() {
@@ -1801,11 +2157,25 @@ doctor_web() {
     else
         printf '  [INFO] %-22s none found (KasmVNC --hw3d unavailable)\n' "/dev/dri/renderD*"
     fi
+    if command -v python3 >/dev/null 2>&1 && [ -f "$ROOT/tools/web_kiosk_config.py" ]; then
+        echo ""
+        echo "GPU Rendering Recommendation:"
+        python3 -B "$ROOT/tools/web_kiosk_config.py" diagnose-gpu 2>/dev/null | sed 's/^/  /' || \
+            echo "  [WARN] tools/web_kiosk_config.py diagnose-gpu failed."
+    fi
+
+    echo ""
+    echo "Disk headroom:"
+    local data_path="${RGB_MOCAP_DATA:-$ROOT}"
+    print_disk_headroom "Repo root:" "$ROOT"
+    if [ "$data_path" != "$ROOT" ]; then
+        print_disk_headroom "Data root:" "$data_path"
+    fi
 
     echo ""
     echo "Repository helpers:"
     local helper
-    for helper in tools/web_kiosk_config.py tools/web_file_bridge.py rgbmocap.sh; do
+    for helper in tools/web_kiosk_config.py tools/web_file_bridge.py tools/web_portal_proxy.py rgbmocap.sh; do
         if [ -f "$ROOT/$helper" ]; then
             printf '  [OK]   %-22s %s\n' "$helper" "$ROOT/$helper"
         else
@@ -1823,12 +2193,216 @@ doctor_web() {
         echo "  All core and audio apt packages are installed."
     fi
     if [ "$has_kasm" -eq 0 ]; then
-        echo "  KasmVNC: install the Ubuntu .deb from https://github.com/kasmtech/KasmVNC/releases"
+        echo "  KasmVNC: ./rgbmocap-web.sh install-deps --backend kasmvnc"
     fi
     if [ "$has_selkies" -eq 0 ]; then
-        echo "  Selkies: pip install selkies (modern) or install selkies-gstreamer release"
+        echo "  Selkies: ./rgbmocap-web.sh install-deps --backend selkies"
     fi
     echo "======================================================================"
+    return 0
+}
+
+detect_os_codename() {
+    local codename=""
+    if [ -r /etc/os-release ]; then
+        codename="$(awk -F= '/^VERSION_CODENAME=/{gsub(/["'\'']/,"",$2); print $2; exit}' /etc/os-release 2>/dev/null || true)"
+        if [ -z "$codename" ]; then
+            codename="$(awk -F= '/^UBUNTU_CODENAME=/{gsub(/["'\'']/,"",$2); print $2; exit}' /etc/os-release 2>/dev/null || true)"
+        fi
+    fi
+    printf '%s' "${codename:-noble}"
+}
+
+detect_deb_arch() {
+    if command -v dpkg >/dev/null 2>&1; then
+        local arch=""
+        arch="$(dpkg --print-architecture 2>/dev/null || true)"
+        if [ -n "$arch" ]; then
+            printf '%s' "$arch"
+            return 0
+        fi
+    fi
+    case "$(uname -m 2>/dev/null || echo x86_64)" in
+        x86_64|amd64) printf 'amd64' ;;
+        aarch64|arm64) printf 'arm64' ;;
+        *) uname -m 2>/dev/null || printf 'amd64' ;;
+    esac
+}
+
+resolve_kasmvnc_deb_url() {
+    local ver="$1"
+    local codename="$2"
+    local arch="$3"
+    local fallback="https://github.com/kasmtech/KasmVNC/releases/download/v${ver}/kasmvncserver_${codename}_${ver}_${arch}.deb"
+    if ! command -v python3 >/dev/null 2>&1; then
+        printf '%s' "$fallback"
+        return 0
+    fi
+    python3 -B - "$ver" "$codename" "$arch" "$fallback" <<'PYEOF'
+import json
+import sys
+import urllib.request
+
+ver, codename, arch, fallback = sys.argv[1:5]
+api_url = f"https://api.github.com/repos/kasmtech/KasmVNC/releases/tags/v{ver}"
+try:
+    req = urllib.request.Request(
+        api_url,
+        headers={
+            "Accept": "application/vnd.github+json",
+            "User-Agent": "RGBMocap4linux-install-deps",
+        },
+    )
+    with urllib.request.urlopen(req, timeout=20) as resp:
+        assets = json.load(resp).get("assets", [])
+    matches = [
+        a["browser_download_url"]
+        for a in assets
+        if a.get("name", "").startswith("kasmvncserver_")
+        and a.get("name", "").endswith(f"_{arch}.deb")
+        and codename in a.get("name", "")
+        and "dbgsym" not in a.get("name", "")
+    ]
+    exact = [u for u in matches if f"kasmvncserver_{codename}_{ver}_{arch}.deb" in u]
+    print(exact[0] if exact else (matches[0] if matches else fallback))
+except Exception:
+    print(fallback)
+PYEOF
+}
+
+install_deps_web() {
+    local all_apt_pkgs=(
+        openbox xvfb x11-utils x11-xserver-utils mesa-utils
+        fonts-noto-cjk fonts-wqy-microhei xterm openssl iproute2
+        pulseaudio pulseaudio-utils curl ca-certificates python3
+    )
+    local missing_apt=()
+    local pkg
+    if command -v dpkg-query >/dev/null 2>&1; then
+        for pkg in "${all_apt_pkgs[@]}"; do
+            if ! dpkg-query -W -f='${Status}' "$pkg" 2>/dev/null | grep -q "install ok installed"; then
+                missing_apt+=("$pkg")
+            fi
+        done
+    else
+        missing_apt=("${all_apt_pkgs[@]}")
+    fi
+
+    local codename arch
+    codename="$(detect_os_codename)"
+    arch="$(detect_deb_arch)"
+    local kasm_api_url="https://api.github.com/repos/kasmtech/KasmVNC/releases/tags/v${KASMVNC_VERSION}"
+    local kasm_fallback_url="https://github.com/kasmtech/KasmVNC/releases/download/v${KASMVNC_VERSION}/kasmvncserver_${codename}_${KASMVNC_VERSION}_${arch}.deb"
+    local kasm_deb_tmp="/tmp/kasmvncserver_${codename}_${KASMVNC_VERSION}_${arch}.deb"
+
+    local sudo_cmd=()
+    local sudo_label=""
+    if [ "$(id -u)" -ne 0 ]; then
+        sudo_cmd=(sudo)
+        sudo_label="sudo "
+    fi
+
+    local selkies_cmd=()
+    if command -v uv >/dev/null 2>&1; then
+        selkies_cmd=(uv pip install selkies)
+    else
+        selkies_cmd=(python3 -m pip install selkies)
+    fi
+
+    local do_kasm=0 do_selkies=0
+    case "$WEB_BACKEND" in
+        kasmvnc) do_kasm=1 ;;
+        selkies) do_selkies=1 ;;
+        both)    do_kasm=1; do_selkies=1 ;;
+    esac
+
+    echo "RGB MoCap Web Desktop Dependency Installer"
+    echo "======================================================================"
+    echo "  Backend target   : ${WEB_BACKEND}"
+    echo "  OS codename/arch : ${codename} / ${arch}"
+    echo "  KasmVNC version  : ${KASMVNC_VERSION}"
+    echo "  Missing apt pkgs : $([ "${#missing_apt[@]}" -gt 0 ] && echo "${missing_apt[*]}" || echo "none")"
+    echo "  Mode             : $([ "$DRY_RUN" -eq 1 ] && echo "DRY RUN (no changes)" || echo "INSTALL")"
+    echo ""
+    echo "Planned steps:"
+    if [ "${#missing_apt[@]}" -gt 0 ]; then
+        echo "  1. ${sudo_label}apt-get update && ${sudo_label}apt-get install -y --no-install-recommends ${missing_apt[*]}"
+    else
+        echo "  1. All required Ubuntu/Debian apt packages are already installed."
+    fi
+    if [ "$do_kasm" -eq 1 ]; then
+        echo "  2. Lookup KasmVNC v${KASMVNC_VERSION} .deb asset for ${codename}/${arch} via:"
+        echo "       ${kasm_api_url}"
+        echo "     (fallback: ${kasm_fallback_url})"
+        echo "     curl -fL --retry 3 -o ${kasm_deb_tmp} <resolved-kasmvnc-deb-url>"
+        echo "     ${sudo_label}apt-get update && ${sudo_label}apt-get install -y --no-install-recommends ${kasm_deb_tmp}"
+    fi
+    if [ "$do_selkies" -eq 1 ]; then
+        echo "  3. $(format_cmd "${selkies_cmd[@]}")"
+    fi
+    echo "======================================================================"
+
+    if [ "$DRY_RUN" -eq 1 ]; then
+        echo "[rgbmocap-web] DRY RUN complete; no packages were installed."
+        return 0
+    fi
+
+    if [ "$(id -u)" -ne 0 ] && ! command -v sudo >/dev/null 2>&1; then
+        echo "[rgbmocap-web] Error: Root privileges or 'sudo' are required to install system packages." >&2
+        exit 1
+    fi
+
+    if [ "$INSTALL_YES" -ne 1 ]; then
+        if [ -t 0 ]; then
+            local reply=""
+            read -r -p "Proceed with installation? [y/N]: " reply
+            case "${reply,,}" in
+                y|yes) ;;
+                *)
+                    echo "[rgbmocap-web] Installation aborted."
+                    exit 1
+                    ;;
+            esac
+        else
+            echo "[rgbmocap-web] Non-interactive shell: pass --yes to proceed or --dry-run to inspect planned commands." >&2
+            exit 1
+        fi
+    fi
+
+    if [ "${#missing_apt[@]}" -gt 0 ]; then
+        if ! command -v apt-get >/dev/null 2>&1; then
+            echo "[rgbmocap-web] Error: 'apt-get' not found. Install the listed packages using your distro package manager." >&2
+            exit 1
+        fi
+        "${sudo_cmd[@]}" apt-get update
+        "${sudo_cmd[@]}" apt-get install -y --no-install-recommends "${missing_apt[@]}"
+    fi
+
+    if [ "$do_kasm" -eq 1 ]; then
+        if ! command -v apt-get >/dev/null 2>&1; then
+            echo "[rgbmocap-web] Error: 'apt-get' not found; cannot install KasmVNC .deb." >&2
+            exit 1
+        fi
+        local deb_url="" deb_file=""
+        deb_url="$(resolve_kasmvnc_deb_url "$KASMVNC_VERSION" "$codename" "$arch")"
+        deb_file="$(mktemp /tmp/kasmvncserver.XXXXXX.deb)"
+        _INSTALL_DEB_TMP="$deb_file"
+        trap 'rm -f "${_INSTALL_DEB_TMP:-}"' EXIT
+        echo "[rgbmocap-web] Downloading KasmVNC from: ${deb_url}"
+        curl -fL --retry 3 -o "$deb_file" "$deb_url"
+        "${sudo_cmd[@]}" apt-get update
+        "${sudo_cmd[@]}" apt-get install -y --no-install-recommends "$deb_file"
+        rm -f "$deb_file"
+        _INSTALL_DEB_TMP=""
+        trap - EXIT
+    fi
+
+    if [ "$do_selkies" -eq 1 ]; then
+        echo "[rgbmocap-web] Installing Selkies via: $(format_cmd "${selkies_cmd[@]}")"
+        "${selkies_cmd[@]}"
+    fi
+
+    echo "[rgbmocap-web] Dependency installation complete. Verify with: ./rgbmocap-web.sh doctor"
     return 0
 }
 
@@ -1855,5 +2429,8 @@ case "$SUBCOMMAND" in
         ;;
     doctor)
         doctor_web
+        ;;
+    install-deps)
+        install_deps_web
         ;;
 esac

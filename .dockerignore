@@ -1,0 +1,11 @@
+.git
+runtime*/
+models/
+projects/
+cache/
+uploads/
+exports/
+character_scenes/
+.venv*
+__pycache__/
+*.pyc
