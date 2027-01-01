@@ -23,12 +23,14 @@ def correction_flags(parser):
     floor.add_argument('--floor', type=float, help='Manual floor in metres.')
     floor.add_argument('--auto-floor', action='store_true')
     parser.add_argument('--pelvis-offset', type=float)
-    for option in ('--foot-lock', '--hand-lock', '--body-contact'):
+    for option in ('--foot-lock', '--hand-lock', '--body-contact', '--hand-floor-guard', '--knee-pin', '--stay-in-place',
+                   '--finger-smoothing'):
         parser.add_argument(option, action=argparse.BooleanOptionalAction)
     parser.add_argument('--compute', choices=('auto', 'low_memory'))
 
 
 def take_flags(parser):
+    parser.add_argument('--body-model', choices=('smplh','soma_x'), help='FlowHMR body backend')
     selection = parser.add_mutually_exclusive_group()
     selection.add_argument('--person', type=int, action='append', help='Include this person ID. Repeat for more people.')
     selection.add_argument('--take', action='append', help='Include this saved take ID from project inspect.')
@@ -48,6 +50,7 @@ def parser():
     rec.add_argument('--camera', choices=('static', 'moving'))
     rec.add_argument('--gravity', choices=('spec', 'geocalib'), help='PromptHMR world vertical estimator.')
     rec.add_argument('--smoothing', action=argparse.BooleanOptionalAction)
+    rec.add_argument('--gemx-smoothing', choices=('off', 'weak', 'normal', 'strong'), help='GEM-X body motion smoothing.')
     rec.add_argument('--correction', action=argparse.BooleanOptionalAction)
     rec.add_argument('--rife', action=argparse.BooleanOptionalAction)
     rec.add_argument('--find-person', action='store_true', help='Run the Default person tracker and use its checked people.')
@@ -94,6 +97,11 @@ def parser():
     exp.add_argument('--whole-scene', action='store_true', help='MAMMA native Blender scene.')
     exp.add_argument('--face', choices=('txt','livelink_csv'))
     exp.add_argument('--raw-face', action='store_true')
+    body = exp.add_mutually_exclusive_group()
+    body.add_argument('--body-mesh', dest='body_mesh', action='store_true', default=None,
+                      help='Include the selected body as a baked PC2 surface in a Blender bundle.')
+    body.add_argument('--no-body-mesh', dest='body_mesh', action='store_false',
+                      help='Export a Blender bundle without a body mesh.')
     exp.add_argument('--no-camera-animation', action='store_true')
     camera_refinement_flag(exp, 'Override background refinement for the animated Blender camera (FlowHMR / ExMR).')
     outputs = exp.add_mutually_exclusive_group(required=True)
@@ -117,6 +125,10 @@ def parser():
     check = commands.add_parser('check', help='Check offline model files.')
     check.add_argument('--model', choices=OFFLINE_MODELS, default='exmr')
     option_parsers(commands, OFFLINE_MODELS, take_flags)
+    for item in (rec, check, commands.choices['preview']):
+        item.add_argument('--body-model', choices=('smplh','soma_x'), help='FlowHMR body backend')
+    for item in (rec, check):
+        item.add_argument('--camera-model', choices=('vggt_omega','vggt_commercial'))
     for sub in (rec, correct, exp, inspect, copy, opn, check):
         sub.add_argument('--json', action='store_true', help='Print one JSON result to stdout.')
     for sub in (rec, correct, exp):

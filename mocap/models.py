@@ -31,6 +31,11 @@ class Model:
         return self.path.with_suffix(self.path.suffix + '.receipt.json')
 
 
+MOSE3_PAGE = 'https://huggingface.co/mose3-tracker/MoSE3'
+MOSE3_REV = '5280ca2ea4c8cf41ac174645fd3aada430af7f40'
+MOSE3_KEYS = ('mose3', 'mose3_config')
+
+
 MODELS_LIST = [
     Model("rife49", "RIFE 4.9 / Frame Interpolation (Optional)", "rife/rife49.pth",
           "https://github.com/hzwer/Practical-RIFE",
@@ -42,6 +47,13 @@ MODELS_LIST = [
           minimum_bytes=1745546848,
           download_url="https://huggingface.co/Comfy-Org/sam3.1/resolve/5febd4769e8802cdfdb75e1f733abd8c68434a85/checkpoints/sam3.1_multiplex_fp16.safetensors",
           expected_sha256="9ba99c92703c2e8b4f47de2d34a539bb8e18923049e238b780d70dbe6368eb03"),
+    Model('mose3', 'MoSE3 / Object Tracking (Optional)', 'mose3/model.safetensors',
+          MOSE3_PAGE, minimum_bytes=6161332064,
+          download_url=f'{MOSE3_PAGE}/resolve/{MOSE3_REV}/model.safetensors',
+          expected_sha256='fcbd51ff01c2bc2f76ca9db3037e0a4055f6bc5ea202a5e1a9f57a91107d183c'),
+    Model('mose3_config', 'MoSE3 Configuration (Optional)', 'mose3/config.json',
+          MOSE3_PAGE, minimum_bytes=331, download_url=f'{MOSE3_PAGE}/resolve/{MOSE3_REV}/config.json',
+          expected_sha256='7e7c60d3ddf0781195f6e5a6f500f6321cabe031b04c7334d4bf5729f10c0d4e'),
     Model("person_reid", "Person Identity / OSNet", "reid/osnet_x0_25_msmt17.pth",
           "https://kaiyangzhou.github.io/deep-person-reid/MODEL_ZOO", "1Kkx2zW89jq_NETu4u42CFZTMVD5Hwm6e", 1_000_000,
           expected_sha256='cf55163d78fc44c62c82f85ab62d39f10438679b5abe8c698ae08cfa84aa6e18'),
@@ -80,6 +92,10 @@ MODELS_LIST.extend([
           expected_sha256='1012fc3f39cb5e90e3f8fbadf7bded31604bfafdce0321d17a7c1a2d3f08b88d'),
     Model('flow_mhr', 'SAM Body Geometry / MHR', 'flowhmr/sam/assets/mhr_model.pt', 'https://huggingface.co/facebook/sam-3d-body-dinov3', minimum_bytes=696110248,
           expected_sha256='352e271a6c42729c68554ceaea0c955e866970160c31e35506d782dc0f7377bc'),
+    Model('flow_vggt_commercial', 'Scene Camera / VGGT-1B-Commercial (Optional)',
+          'flowhmr/vggt-commercial/model.safetensors', 'https://huggingface.co/facebook/VGGT-1B-Commercial',
+          minimum_bytes=5026367224,
+          expected_sha256='2b766b284359bc47ce26be107254621f685b758a0282082ff109f3ff02788b53'),
     Model('flow_vggt', 'Scene Camera / VGGT-Omega 512', 'flowhmr/vggt_omega_1b_512.pt', 'https://huggingface.co/facebook/VGGT-Omega', minimum_bytes=4576706117,
           expected_sha256='c02da418b18bb01d0392598d3f6147366bcde1bb70fd08a5e3bf7925b0667934'),
     Model('smplh', 'Body Model / AMASS SMPL-H Neutral', 'body_models/smplh/neutral/model.npz', 'https://mano.is.tue.mpg.de/index.html', minimum_bytes=80000000,
@@ -134,6 +150,12 @@ MODELS_LIST.extend(Model(**entry) for entry in VIDIHAND2_ASSETS)
 BY_KEY = {model.key: model for model in MODELS_LIST}
 if len(BY_KEY)!=len(MODELS_LIST):raise ValueError('Duplicate model identifiers in the model registry.')
 MANUAL_INSTRUCTIONS = {
+    'mose3': 'Review the official MoSE3 model terms (CC BY-NC 4.0). Download model.safetensors and import it here. '
+             'Import the matching config.json in the MoSE3 Configuration row. Auto Download verifies an '
+             'existing official copy and obtains both files as needed. For the separate source folder and '
+             'SAM 3.1 setup, see Object Tracking in the User Guide.',
+    'mose3_config': 'Download the original MoSE3 config.json linked below and import it here. '
+                    'Auto Download on the MoSE3 weights row obtains this file as needed.',
     'flow_metadata': 'Download config.json from the root of the supported FlowHMR Hugging Face revision. Auto Download can fetch this small public file. Import the original JSON in this row. This checkpoint metadata is separate from flowhmr_latest/config.yml; do not replace the inference YAML with it.',
     'exmr_config': 'Download config.json using the Supported file link below. It is the official ExMR checkpoint metadata, pinned to the same revision as exmr.safetensors. Return to the ExMR configuration row and click Import. Import the original JSON file without editing or renaming it. Auto Download can obtain this small public file directly.',
     'mano_right': '1. Open the Recommended download link below, or click Open Download Page. This opens the official download server for the exact archive. Sign in and accept the provider terms; register on the official MANO website if needed.\n2. Download mano_v1_2.zip. If browsing the MANO website instead, this is Models & Code > Models & Code.\n3. Extract the ZIP and open mano_v1_2/models.\n4. Return to Hand Model / MANO Right, click Import and select MANO_RIGHT.pkl. Keep this PKL file intact.\nHandFlow and ViDiHand2 use the right-hand model for both hands. The separate SMPL-H downloads cannot replace this hand model.',
@@ -141,6 +163,7 @@ MANUAL_INSTRUCTIONS = {
 
     "pva": "Download pvanet.pt using the official Google Drive link below, then import that file here. Google Drive may temporarily limit downloads of this public file. If the limit also affects your browser, retry later. You can import a previously downloaded official copy. The app does not sign in or use account tokens.",
     'smplh': "1. Open the Recommended AMASS download link below, or click Open Download Page. This opens the official download server. Sign in and accept the provider terms; register on the official MANO website if needed.\n2. Download smplh.tar.xz. On the MANO website this is \"Extended SMPL+H model\" marked \"used in AMASS project\" under Models & Code. This is the recommended model for this app.\n3. Extract smplh.tar.xz. If your extractor first produces a TAR file, extract that file as well.\n4. Open the extracted smplh folder, then neutral. Select model.npz and leave this NPZ file intact.\n5. Return to Body Model / AMASS SMPL-H Neutral and click Import. Select smplh/neutral/model.npz. This is the neutral model with 16 shape components.",
+    'flow_vggt_commercial': 'Sign in to Hugging Face and request access to facebook/VGGT-1B-Commercial. After approval download model.safetensors from the supported revision below. Use Import on this row. No access token is needed in RGB MoCap. The camera selection alone does not determine the terms for the complete workflow.',
     'flow_vggt': '1. Open facebook/VGGT-Omega on Hugging Face. Sign in, review the conditions and request access if required.\n2. Wait until your account has access, then open Files and versions.\n3. Find vggt_omega_1b_512.pt and download that file using its download button. The file link below opens it directly after access is granted.\n4. Return to the Scene Camera / VGGT-Omega 512 row and click Import. Select the downloaded PT file.\nThe app does not need your account password or access token.',
     'flowhmr': '1. Open the supported file link below. It selects flowhmr_latest at the app-supported revision.\n2. Download flowhmr_latest.ckpt. If browsing the repository instead, open flowhmr_latest, not flowhmr_base.\n3. Return to Motion / FlowHMR latest and click Import to select the CKPT file. Also import the matching config.yml in its separate configuration row.',
     'flow_config': '1. Open the supported file link below. It selects config.yml inside flowhmr_latest at the app-supported revision.\n2. Save that file. If your browser displays its contents, use the file download button or Save As to save config.yml.\n3. Return to FlowHMR configuration and click Import. Use the configuration paired with the supported flowhmr_latest checkpoint.',
@@ -201,6 +224,8 @@ def manual_download_page(key: str) -> str:
                   'smplh':'https://download.is.tue.mpg.de/download.php?domain=mano&resume=1&sfile=smplh.tar.xz',
                   'mano_right':'https://download.is.tue.mpg.de/download.php?domain=mano&resume=1&sfile=mano_v1_2.zip',
                   'smpl':'https://smpl.is.tue.mpg.de/download.php'}
+    if key == 'flow_vggt_commercial':
+        return model.url + '/blob/ebb29a532abe92960eeb6903a5530f16990ef4ab/model.safetensors'
     if key in body_pages:
         return body_pages[key]
     if key in SAM_MANUAL_FILES:
@@ -245,6 +270,8 @@ def manual_instructions_html(key: str) -> str:
     if key == 'mano_right':
         links.insert(0,('Recommended download: mano_v1_2.zip (sign-in required)',
             manual_download_page(key)))
+    if key == 'flow_vggt_commercial':
+        links.append(('Supported file: model.safetensors', manual_download_page(key)))
     if key == 'flow_vggt':
         links.append(('Files: vggt_omega_1b_512.pt',
                       model.url + '/blob/main/vggt_omega_1b_512.pt'))
@@ -298,7 +325,8 @@ STAGE_REQUIREMENTS = {
 
 def ready(model: Model) -> bool:
     valid=model.path.is_file() and model.path.stat().st_size >= model.minimum_bytes
-    if valid and (model.key.startswith(('flow','hand','exmr','mamma','phmr','gemx','sam31','rife','vidihand2_')) or model.key in ('smplh','mano_right','pear_geocalib')):
+    if valid and (model.key.startswith(('flow','hand','exmr','mamma','phmr','gemx','sam31','rife','vidihand2_'))
+                  or model.key in (*MOSE3_KEYS,'smplh','mano_right','pear_geocalib')):
         import json
         try:
             receipt=json.loads(model.receipt.read_text(encoding='utf-8'))
@@ -313,6 +341,26 @@ def missing(stage: str,tool=None) -> list[Model]:
     return [BY_KEY[key] for key in STAGE_REQUIREMENTS.get(stage, ()) if not ready(BY_KEY[key])]
 
 
+def register_local_mose3(model, progress=None):
+    """Verify an existing managed file without another copy of the checkpoint."""
+    from .result_artifacts import file_stat
+
+    before = file_stat(model.path)
+    if before[0] < model.minimum_bytes:
+        return False
+    if progress:
+        progress('progress', current=0, total=0, message='Verifying existing '+model.name)
+    digest = sha256(model.path)
+    if before != file_stat(model.path):
+        raise ValueError('The local MoSE3 file changed during verification.')
+    if digest != model.expected_sha256:
+        return False
+    model.receipt.parent.mkdir(parents=True, exist_ok=True)
+    atomic_json(model.receipt,
+                dict(source=str(model.path), sha256=digest, stat=before, manual_import=True))
+    return True
+
+
 def download(key: str, progress=None) -> Path:
     if key in GEMX_KEYS:
         from .gemx_models import download_model
@@ -323,10 +371,14 @@ def download(key: str, progress=None) -> Path:
         # Hugging Face checkpoint metadata uses the same pinned revision. It is
         # not the inference YAML and must not invalidate existing motion caches.
         download('flow_metadata', progress)
+    if key == 'mose3':
+        download('mose3_config', progress)
     model = BY_KEY[key]
     if not model.drive_id and not model.download_url:
         raise ValueError("Obtain this model from its official website, then import it.")
     if ready(model):
+        return model.path
+    if key in MOSE3_KEYS and model.path.is_file() and register_local_mose3(model, progress):
         return model.path
     destination = MODELS / model.relative
     destination.parent.mkdir(parents=True, exist_ok=True)
@@ -416,6 +468,10 @@ def import_model_file(key: str, source: Path, in_place: bool = False) -> Path:
     model=BY_KEY[key]; source=Path(source).resolve()
     if source.stat().st_size < model.minimum_bytes:
         raise ValueError('The file is too small for '+model.name)
+    if key in MOSE3_KEYS and source == model.path.resolve() and (in_place or source == (MODELS / model.relative).resolve()):
+        if not register_local_mose3(model):
+            raise ValueError('This file does not match the supported official '+model.name+'.')
+        return model.path
     if key=='smplh':
         import numpy as np, zipfile
         with zipfile.ZipFile(source) as archive:

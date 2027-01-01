@@ -66,6 +66,7 @@ def fingerprint(stage, project, result="auto", _worker_hash=None, _legacy_routin
         sources.append(Path(__file__).with_name('correction.py'))
         sources.append(Path(__file__).with_name('contact_trajectory.py'))
         sources.append(Path(__file__).with_name('multilevel_contacts.py'))
+        sources.append(Path(__file__).with_name('stay_in_place.py'))
         sources.append(Path(__file__).with_name('hand_lock.py'))
         sources.extend(Path(__file__).with_name(name) for name in (
             'contact_arm_plan.py','palm_contact.py','contact_pose_plan.py','contact_temporal_root.py','body_contacts.py'))
@@ -73,6 +74,7 @@ def fingerprint(stage, project, result="auto", _worker_hash=None, _legacy_routin
         sources.append(Path(__file__).with_name('mixamo_rig.py'))
         sources.append(Path(__file__).with_name('correction_settings.py'))
         sources.append(Path(__file__).with_name('foot_contacts.py'))
+        sources.append(Path(__file__).with_name('option_tracks.py'))
         mc_bin = ROOT / 'third_party/KimodoMotionCorrection/bin'
         sources.extend(sorted(set(mc_bin.glob('*.pyd')) | set(mc_bin.glob('*.so'))))
     if stage in ('correct','export'):
@@ -111,13 +113,21 @@ def fingerprint(stage, project, result="auto", _worker_hash=None, _legacy_routin
         identity["result"] = body_result(selected) if stage=='footmr' else base_result(selected) if stage=='handflow' else selected
     if stage=='correct':
         state=json.loads((project/'project.json').read_text(encoding='utf-8'))
-        identity['options']=state.get('correction',{})
+        # Finger smoothing is read only by export bones; off keeps the earlier identity.
+        from .correction_settings import supports_finger_smoothing
+        model = state.get('pipeline', {}).get('model', 'gvhmr')
+        identity['options']={k:v for k,v in state.get('correction',{}).items()
+                             if k!='finger_smoothing' or (v and supports_finger_smoothing(model, selected))}
         identity['fps']=state.get('fps',30)
         from .foot_contacts import contact_revision
         identity['contact_edits']={base_result(kind):contact_revision(project,base_result(kind)) for kind in result_sources(selected) if kind.startswith('corrected_')}
     if stage=='export' and selected.startswith('corrected_'):
         from .foot_contacts import contact_revision
         identity['contact_edits']={base_result(kind):contact_revision(project,base_result(kind)) for kind in result_sources(selected) if kind.startswith('corrected_')}
+    if stage == 'track' and (project/'project.json').is_file():
+        lens = json.loads((project/'project.json').read_text(encoding='utf-8')).get('manual_lens')
+        if lens is not None:
+            identity['manual_lens'] = lens
     for name in inputs[stage]:
         path = project / name
         if path.exists():
@@ -156,6 +166,10 @@ def main() -> int:
     parser.add_argument('--foot-lock',type=int,choices=(0,1),default=1)
     parser.add_argument('--hand-lock',type=int,choices=(0,1),default=0)
     parser.add_argument('--body-contact',type=int,choices=(0,1),default=0)
+    parser.add_argument('--hand-floor-guard',type=int,choices=(0,1),default=0)
+    parser.add_argument('--knee-pin',type=int,choices=(0,1),default=0)
+    parser.add_argument('--stay-in-place',type=int,choices=(0,1),default=0)
+    parser.add_argument('--finger-smoothing',type=int,choices=(0,1),default=0)
     parser.add_argument('--correction-mode',choices=['flat','multi_level'],default='flat')
     parser.add_argument('--pelvis-offset',type=float,default=0.)
     args = parser.parse_args()
@@ -180,9 +194,13 @@ def main() -> int:
                               motion_tool=args.motion_tool or 'gvhmr', project=args.project,
                               rife=args.rife_interpolation, emit=emit, fps_mode=args.fps_mode)
             manifest = json.loads((project / "project.json").read_text(encoding="utf-8"))
+            from .manual_lens import configure
+            configure(manifest, args.motion_tool or 'gvhmr')
             if args.motion_tool=='flowhmr':
                 manifest['flow_options']={**manifest.get('flow_options',{}),'camera_interval':int(os.environ.get('RGB_MOCAP_FLOW_INTERVAL','0')),'fast_sam':os.environ.get('RGB_MOCAP_FLOW_FAST_SAM','1')=='1','sam_batch4':os.environ.get('RGB_MOCAP_FLOW_BATCH4','1')=='1','sam_gpu_crop':os.environ.get('RGB_MOCAP_FLOW_GPU_CROP','1')=='1','sam_hand_stride4':os.environ.get('RGB_MOCAP_FLOW_HAND_STRIDE4','1')=='1'}
                 from .vggt_camera_opt import enabled
+                if 'RGB_MOCAP_FLOW_CAMERA_MODEL' in os.environ:
+                    manifest['flow_options']['camera_model'] = os.environ['RGB_MOCAP_FLOW_CAMERA_MODEL']
                 vggt_opt = os.environ.get('RGB_MOCAP_FLOW_VGGT_OPT')
                 manifest['flow_options']['vggt_opt'] = (enabled(manifest['flow_options']) if vggt_opt is None else vggt_opt == '1')
                 manifest['flow_options']['hamer']=os.environ.get('RGB_MOCAP_FLOW_HAMER','0')=='1'
@@ -196,7 +214,7 @@ def main() -> int:
                 manifest["pipeline"] = {"model": args.motion_tool or "gvhmr", "result": args.result,
                                         "htd_refine": result_options(args.result)[0], "footmr": result_options(args.result)[1], 'handflow':has_handflow(args.result)}
                 if args.result.startswith('corrected_'):
-                    manifest['correction']={'auto_floor':args.floor is None,'floor':float(args.floor or 0),'preset':args.correction_preset,'pelvis_offset':args.pelvis_offset,'mode':args.correction_mode,'foot_lock':bool(args.foot_lock),'hand_lock':bool(args.hand_lock),'body_contact':bool(args.body_contact)}
+                    manifest['correction']={'auto_floor':args.floor is None,'floor':float(args.floor or 0),'preset':args.correction_preset,'pelvis_offset':args.pelvis_offset,'mode':args.correction_mode,'foot_lock':bool(args.foot_lock),'hand_lock':bool(args.hand_lock),'body_contact':bool(args.body_contact),'hand_floor_guard':bool(args.hand_floor_guard),'knee_pin':bool(args.knee_pin),'stay_in_place':bool(args.stay_in_place),'finger_smoothing':bool(args.finger_smoothing)}
             atomic_json(project / "project.json", manifest)
             emit("prepared", project=str(project), manifest={k: v for k, v in manifest.items() if k != "original_times"})
             return 0
@@ -295,7 +313,7 @@ def main() -> int:
                 output=discover(project,emit)
             else:
                 output=prepare_person(project,args.person_id,args.first_frame,args.end_frame or manifest['frames'],args.result,
-                    {'auto_floor':args.floor is None,'floor':float(args.floor or 0),'preset':args.correction_preset,'pelvis_offset':args.pelvis_offset,'mode':args.correction_mode,'foot_lock':bool(args.foot_lock),'hand_lock':bool(args.hand_lock),'body_contact':bool(args.body_contact)},emit)
+                    {'auto_floor':args.floor is None,'floor':float(args.floor or 0),'preset':args.correction_preset,'pelvis_offset':args.pelvis_offset,'mode':args.correction_mode,'foot_lock':bool(args.foot_lock),'hand_lock':bool(args.hand_lock),'body_contact':bool(args.body_contact),'hand_floor_guard':bool(args.hand_floor_guard),'knee_pin':bool(args.knee_pin),'stay_in_place':bool(args.stay_in_place),'finger_smoothing':bool(args.finger_smoothing)},emit)
             from .platform_paths import process_peak_rss
             emit('complete',stage=args.stage,output=str(output),elapsed=time.monotonic()-started,cached=False,
                 peak_ram_gib=round(process_peak_rss()/1024**3,3),
@@ -315,7 +333,7 @@ def main() -> int:
         record = manifest.get("stages", {}).get(args.stage, {})
         expected = project / outputs[args.stage]
         signature = fingerprint(args.stage, project, args.result)
-        companions = {"pva": ["keypoints.npz"], "features": ["gvhmr_keypoints.pt","gvhmr_preprocess.json"], "export": ["initial_joints.npz", "initial_motion.bvh", "export.json", "initial_mesh.json"]}
+        companions = {"track": ["camera.pt"], "pva": ["keypoints.npz"], "features": ["gvhmr_keypoints.pt","gvhmr_preprocess.json"], "export": ["initial_joints.npz", "initial_motion.bvh", "export.json", "initial_mesh.json"]}
         if args.stage == "export":
             companions["export"] = ["export.json", *[f"{kind}_{suffix}" for kind in result_sources(resolve_motion_result(project, args.result))
                 for suffix in ("joints.npz", "motion.bvh", "mesh.json")]]

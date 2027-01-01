@@ -20,7 +20,7 @@ height changes. The floor is an estimate.
    requires a Turing or newer NVIDIA GPU and an R580-series or newer driver.
    The setup uses prebuilt wheels and does not need Visual Studio or a CUDA compiler.
 3. Reopen RGB MoCap, choose **GEM-X**, then open **Model Manager**. **Download
-   All** gets nine required public files from NVIDIA and OpenMMLab. You can
+   All** gets nine files for the default workflow. With **SAM 3.1** selected, it skips YOLOX. You can
    also import exact files previously downloaded. For manual detector import,
    extract `end2end.onnx` from the specified HumanArt YOLOX archive.
 
@@ -33,11 +33,32 @@ Blender and FFmpeg use the base app's installation. `install.cmd` and
 `update.cmd` do not run optional GEM-X setup. If the app asks for setup after
 an update, rerun `Setup_GEMX.cmd`.
 
+## Select a person with SAM 3.1
+
+**Default** uses YOLOX and ByteTrack automatically. To choose a person in the
+Windows app, follow [SAM 3.1 setup](SAM31.md#setup) as well as GEM-X setup.
+Choose **SAM 3.1** below the movie preview. Download its optional checkpoint
+from the SAM 3.1 row in Model Manager. The eight GEM-X and SOMA assets are
+still required. This path runs without the HumanArt YOLOX checkpoint.
+
+1. Trim the video to a continuous shot. Click **Find person**.
+2. Use the prompt `person`, optionally click the intended person's torso,
+   and click **Track**. Check one person in the list. Checking another row
+   switches the reconstruction target. Clicking a name only changes the preview.
+   Check **GEM-X target** below the list before starting reconstruction.
+3. Click **Reconstruct 3D**. GEM-X uses the tracked 30 fps video and the
+   checked person's boxes. Each reconstruction produces one Native77 result.
+
+Run **Find person** again after changing the trim or interpolation. If the
+person is absent for more than half a second, shorten the shot and track
+again. Reopening a SAM result lets you reuse its boxes for the same clip.
+Switching to **Default** uses automatic selection on the next reconstruction.
+
 ## Reconstruct and export
 
 1. Use **File > Open Video**. Keep the camera fixed and the intended person
    visible. Choose a trim of 4–1,800 frames at the working rate of 30 fps.
-2. Click **Reconstruct 3D**. GEM-X detects the primary person automatically
+2. Click **Reconstruct 3D**. GEM-X uses the automatic or selected track
    and runs 2D observations, body features, temporal motion and native geometry
    evaluation. Play the result in the normal timeline. **Bone Overlay** shows
    the Native77 rig. Use **Save Project As** to retain the media and results.
@@ -62,6 +83,34 @@ tracking, Camera Preview and separate EgoHand inference are unavailable for
 GEM-X. The camera setup estimates motion scale and placement. Overlap or an unclear subject can
 affect automatic selection.
 
+### Smoothing
+
+GEM-X body motion can shake from frame to frame, most visibly in the legs and
+feet during floor work. **GEM-X Settings → Smoothing** filters the inferred
+motion before the SOMA bones and surface are evaluated, so the preview,
+Motion Correction and every export use the same smoothed motion.
+
+| Smoothing | Effect |
+| --- | --- |
+| **Off** (default) | Keeps the GEM-X result unchanged. |
+| **Weak** | Removes most small jitter. Pose changes stay around 1 cm on average. |
+| **Normal** | Steadier legs and feet. |
+| **Strong** | Steadiest legs; slow movements are rounded more. |
+
+Rotations are filtered per joint. The legs, pelvis orientation and horizontal
+root travel follow slow or still motion closely and fast motion lightly, in
+both time directions so nothing lags. The spine, arms, hands and head get a
+light filter so quick arm accents remain. Root height is not filtered. Body
+proportions are kept. Horizontal root smoothing preserves the start and end
+positions, including on short trims. The workspace keeps your GEM-X smoothing
+choice when you switch models. It applies the next time you run
+**Reconstruct 3D**. The CLI option is `--gemx-smoothing`.
+
+Smoothing changes which contacts the correction detects. Contacts usually
+become longer and steadier. In our tests, **Strong** sometimes turned a short
+seated contact into knee contacts, which left the pelvis higher. Check the
+**Body** track for seated poses and add a buttock or thigh interval if needed.
+
 ## Motion Correction
 
 **Enable Correction** selects the corrected result. New reconstructions run
@@ -77,6 +126,8 @@ including the head and shoulders. Keep **Foot** and **Hand** enabled when
 the performer uses both for support. Turn on **Lock** to see the red body
 contact points and floor discs after applying the correction. See
 [Body Contact](../USER_GUIDE.md#body-contact) for the full list of surface regions.
+**Hand Floor Guard** uses the SOMA palm and finger surface with the inferred
+finger pose. See [Body Contact options](../USER_GUIDE.md#body-contact-options).
 Review intervals where the performer slides deliberately or uses an elevated support.
 The shared anatomical solver uses the actor's measured joint positions and
 bone lengths. SOMA-X rebakes the bones and surface together from those changes.

@@ -3,12 +3,15 @@
 Choose a model in **AI Motion Model** before preparing its files or opening
 videos. The app starts with the last model picked in the selector when its
 runtime is available. ExMR is the first-launch fallback. Reopening a project
-restores its saved selection.
+restores its saved selection. These guides describe the Windows workflows. Use the
+[Linux guide](https://github.com/toyxyz/toyxyz_RGBMocap/blob/linux_support/docs/LINUX.md)
+or [Apple Silicon guide](https://github.com/toyxyz/toyxyz_RGBMocap/blob/macos_support/docs/MACOS.md)
+for support and setup on those branches.
 
 | Model | Input and body | Fingers | Detailed guide |
 | --- | --- | --- | --- |
 | ExMR | One video; SMPL-X | Included | [ExMR](EXMR.md) |
-| FlowHMR | One video; SMPL-H | Included | [FlowHMR](FLOWHMR.md) |
+| FlowHMR | One video, SMPL-H or experimental SOMA-X | Included | [FlowHMR](FLOWHMR.md) · [Commercial motion outputs](FLOWHMR.md#commercial-motion-outputs) |
 | GVHMR | One video; SMPL-X | Optional HandFlow | [GVHMR](GVHMR.md) |
 | MAMMA | Two or more synchronized fixed-camera videos; SMPL-X | Included | [MAMMA](../MAMMA.md) |
 | PromptHMR | One video; fixed or optional moving camera; jointly reconstructed people; SMPL-X | Not generated | [PromptHMR](PROMPTHMR.md) |
@@ -19,7 +22,7 @@ One-video input does not mean one-person output. ExMR, FlowHMR and GVHMR can
 process checked people independently after **Find person**. Without discovery,
 automatic tracking selects one person and may switch identity during overlap.
 On Windows, **Find person** also offers [optional SAM 3.1 tracking](SAM31.md)
-with text prompts and click selection for those three models. SAM 3.1 uses
+with text prompts and click selection for those three models and GEM-X (one checked person). SAM 3.1 uses
 more VRAM than the Default tracker. See [measured VRAM](SAM31.md#vram-use).
 [Adjust Camera](../USER_GUIDE.md#adjust-the-camera-and-motion-together) can move the
 camera and all reconstructed people together in these three models.
@@ -33,7 +36,7 @@ can refine the shared world trajectories after reconstruction.
 For manual MAMMA cameras, see the [calibration format and JSON example](../MAMMA.md#manual-cameras).
 Automatic MAMMA cameras combine VGGT-Omega placement with GeoCalib background
 vertical direction before 3D fitting; both checkpoints appear in its Model Manager.
-FlowHMR moving-camera estimation and automatic MAMMA calibration enable
+FlowHMR with VGGT-Omega and automatic MAMMA calibration enable
 **VGGT-Ω OPT** by default. Both workflows can combine OPT with Low Memory.
 [Camera VRAM comparison](../PERFORMANCE.md#vggt-camera-memory-with-opt)
 GeoCalib reuses the base Flow support overlay rather than MAMMA's separate runtime.
@@ -67,11 +70,14 @@ ViDiHand2 use 30 fps.
    optional runtime; rerun its own setup if the app requests it after an update.
    GEM-X uses [Setup_GEMX.cmd](GEMX.md#setup), which reuses the ExMR Python
    base and needs no local native build. The optional SAM 3.1 **Find person**
-   tracker for ExMR, FlowHMR and GVHMR uses [Setup_SAM31.cmd](SAM31.md#setup)
+   tracker for ExMR, FlowHMR, GVHMR and GEM-X uses [Setup_SAM31.cmd](SAM31.md#setup)
    and a separate Model Manager download. ViDiHand2 uses
    [Setup_ViDiHand2.cmd](../FIRST_PERSON_ARMS.md#local-runtime-setup) to fetch
    source with Git and verify the installed FlowHMR CUDA environment.
-3. Run `RGBMoCap.cmd`, select the model and use **Model Manager**. Follow each
+   [Track Object](../USER_GUIDE.md#object-tracking) in FlowHMR uses SAM 3.1
+   and the separate MoSE3 source setup. Both reuse ExMR Python.
+3. Run `RGBMoCap.exe` (or `RGBMoCap.cmd` for console output), select the
+   model and use **Model Manager**. Follow each
    row's exact download/import instructions. Some files require registration
    and license acceptance; Google Drive downloads may need manual import.
 4. Open footage, trim, reconstruct and review. For full-body models contact correction defaults on;
@@ -85,6 +91,11 @@ hands, head and any solved arms as native skeleton FBX. See the
 GEM-X uses its native SOMA result for preview, foot and hand correction,
 and character retargeting. **File > Export...** offers Native77 FBX and BVH for
 the skeleton and a Blender bundle with the evaluated surface and source video.
+
+[Finger Smoothing](../USER_GUIDE.md#finger-smoothing) is available for the
+corrected export skeleton of ExMR, MAMMA and GVHMR with HandFlow. FlowHMR's
+HaMeR refinement and GEM-X's native body smoothing are applied during
+reconstruction.
 
 Model-specific settings affect reconstruction; they are separate from contact
 correction and display-only viewport controls. Original and corrected results

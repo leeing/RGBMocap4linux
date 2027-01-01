@@ -16,13 +16,15 @@ from mocap.gui import MainWindow
 from mocap.project_workspace_ui import DEFAULTS, DefaultSettingsDialog
 
 APP = QApplication.instance() or QApplication([])
-BUILT_IN = dict(flow_options=dict(camera_interval=0, vggt_opt=True, fast_sam=True, sam_batch4=True, sam_gpu_crop=True,
+BUILT_IN = dict(flow_options=dict(body_model='smplh', camera_model='vggt_omega', camera_interval=0, vggt_opt=True, fast_sam=True, sam_batch4=True, sam_gpu_crop=True,
                                   sam_hand_stride4=True, hamer=False),
                 exmr_options=dict(static_camera=True, smoothing='global'),
                 prompthmr_options=dict(people=2, interaction=True),
                 correction=dict(auto_floor=True, floor=0.0, preset='normal', pelvis_offset=0.0, mode='flat',
-                                foot_lock=True, hand_lock=False, body_contact=False),
-                track_face=False)
+                                foot_lock=True, hand_lock=False, body_contact=False, hand_floor_guard=False, knee_pin=False, stay_in_place=False,
+                                finger_smoothing=False),
+                track_face=False,
+                face_options=dict(sensitive_detection=False, jaw_from_lips=False, steady_blinks=False))
 
 
 class DefaultSettingsTest(unittest.TestCase):
@@ -68,10 +70,28 @@ class DefaultSettingsTest(unittest.TestCase):
     def state(self, window):
         settings = window.workspace_settings()
         return dict({key: settings[key] for key in ('flow_options', 'exmr_options', 'prompthmr_options', 'correction')},
-                    track_face=window.track_face.isChecked())
+                    track_face=window.track_face.isChecked(), face_options=window.selected_face_options())
 
     def choose(self, window, combo, value):
         combo.setCurrentIndex(combo.findData(value))
+
+    def test_flow_body_switch_restores_independent_camera_and_sam_options(self):
+        window = self.window()
+        self.choose(window, window.model_choice, 'flowhmr')
+        project = self.settings.parent.parent / 'flowhmr'
+        (project / 'flow_soma').mkdir(parents=True)
+        smpl = dict(BUILT_IN['flow_options'], camera_interval=5, sam_gpu_crop=False)
+        soma = dict(BUILT_IN['flow_options'], body_model='soma_x', camera_model='vggt_commercial',
+                    camera_interval=10, sam_batch4=False)
+        (project / 'project.json').write_text(json.dumps(dict(flow_options=smpl)), encoding='utf-8')
+        prefs = project / 'flow_soma' / 'settings.json'
+        prefs.write_text(json.dumps(dict(flow_options=soma)), encoding='utf-8')
+        with patch.object(window, 'project', project), patch.object(window, 'refresh_results'), \
+                patch.object(window, 'update_readiness'):
+            for options in (soma, smpl, soma, smpl):
+                self.choose(window, window.flow_body, options['body_model'])
+                self.assertEqual(window.selected_flow_options(), options)
+                self.assertEqual(json.loads(prefs.read_text(encoding='utf-8'))['flow_options'], soma)
 
     def test_file_menu_confirms_save_and_reset_with_the_values_that_apply(self):
         window = self.window(automatically_confirm=False)
@@ -120,8 +140,9 @@ class DefaultSettingsTest(unittest.TestCase):
         self.assertFalse(self.settings.exists())
         self.assertEqual(window.status.text(), status)
         self.assertEqual({group: len(values) for group, values in preview.items()},
-                         {'GVHMR': 3, 'FlowHMR': 8, 'ExMR': 3, 'PromptHMR': 2, 'MAMMA': 1,
-                          'Motion Correction': 5, 'Processing Resources': 1, 'Face Tracking': 1})
+                         {'GVHMR': 3, 'FlowHMR': 10, 'ExMR': 3, 'PromptHMR': 2, 'MAMMA': 1, 'GEM-X': 1,
+                          'Motion Correction': 9, 'Processing Resources': 1, 'Face Tracking': 4})
+        self.assertEqual(preview['GEM-X'], {'Smoothing': 'Off'})
         self.assertEqual(preview['FlowHMR']['Camera / Sampling'], 'Every 5 Frames')
         self.assertEqual(preview['FlowHMR']['VGGT-Ω OPT'], 'Off')
         self.assertEqual(preview['MAMMA']['VGGT-Ω OPT'], 'Off')
@@ -149,8 +170,11 @@ class DefaultSettingsTest(unittest.TestCase):
         self.assertEqual(preview['Processing Resources'], {'Resource Mode': 'Automatic'})
         self.assertEqual(preview['PromptHMR'], {'Camera': 'Fixed Camera', 'Interaction Prompt': 'On'})
         self.assertEqual(preview['Motion Correction'], {'Correction Mode': 'Flat Ground', 'Lock Preset': 'Normal',
-                                                         'Foot': 'On', 'Hand': 'Off', 'Body': 'Off'})
-        self.assertEqual(preview['Face Tracking']['Track Face'], 'Off')
+                                                         'Foot': 'On', 'Hand': 'Off', 'Body': 'Off',
+                                                         'Hand Floor Guard': 'Off', 'Knee Pin (Experimental)': 'Off',
+                                                         'Stay in Place (Experimental)': 'Off', 'Finger Smoothing': 'Off'})
+        self.assertEqual(preview['Face Tracking'], {'Track Face': 'Off', 'Sensitive Detection': 'Off',
+                                                    'Jaw from Lips': 'Off', 'Steady Blinks': 'Off'})
         self.assertEqual(preview, click_confirmation(reset, QDialogButtonBox.StandardButton.Ok))
         self.assertNotIn(DEFAULTS, self.read())
         self.assertEqual(window.status.text(), 'Default settings reset for new videos.')
@@ -173,6 +197,54 @@ class DefaultSettingsTest(unittest.TestCase):
         self.assertEqual((window.track_face.isChecked(), window.prompthmr_interaction.isChecked()), (True, False))
         self.assertFalse(self.settings.exists())
 
+    def test_gemx_smoothing_round_trips_through_workspace_settings(self):
+        window = self.window()
+        self.assertEqual(window.gemx_options(), {'smoothing': 'off'})
+        self.choose(window, window.gemx_smoothing, 'strong')
+        settings = window.workspace_settings()
+        self.assertEqual(settings['gemx_options'], {'smoothing': 'strong'})
+        second = self.window()
+        second.restore_workspace_settings(settings)
+        self.assertEqual(second.gemx_smoothing.currentData(), 'strong')
+        second.restore_gemx_options({'smoothing': 'unknown'})
+        self.assertEqual(second.gemx_options(), {'smoothing': 'off'})
+
+    def test_gemx_keeps_pending_smoothing_when_switching_to_an_existing_take(self):
+        root = self.project()
+        take = root / 'gemx' / 'results' / 'first'
+        take.mkdir(parents=True)
+        applied = {'smoothing': 'off'}
+        manifest = dict(source={'path': str(self.video), 'fps': 30.}, start=0., end=5.,
+                        fps=30., frames=150, width=128, height=72, workspace_root='../../..',
+                        pipeline={'model': 'gemx', 'result': 'initial'}, gemx_options=applied)
+        (take / 'project.json').write_text(json.dumps(manifest), encoding='utf-8')
+        project_workspace.set_active(root, 'gemx', take)
+        window = self.window()
+        self.assertTrue(window.open_workspace(root), window.status.text())
+        self.assertEqual(window.gemx_options(), applied)
+        window.resize(1350, 1160)
+        window.show()
+        self.choose(window, window.gemx_smoothing, 'strong')
+        APP.processEvents()
+        stack = window.model_pages
+        layout = window.settings_scroll.widget().layout()
+        index = layout.indexOf(stack)
+        above = layout.itemAt(index - 1).widget()
+        below = layout.itemAt(index + 1).widget()
+        self.assertEqual(stack.y() - above.geometry().bottom() - 1, layout.spacing())
+        self.assertEqual(below.y() - stack.geometry().bottom() - 1, layout.spacing())
+        notice = window.gemx_notice
+        self.assertTrue(notice.isVisible())
+        self.assertGreaterEqual(notice.height(), notice.heightForWidth(notice.width()))
+        self.switch(window, 'exmr')
+        self.switch(window, 'gemx')
+        self.assertEqual(window.gemx_options(), {'smoothing': 'strong'})
+        self.assertIn('Reconstruct 3D', window.gemx_notice.text())
+        self.assertEqual(json.loads((take / 'project.json').read_text())['gemx_options'], applied)
+        reopened = self.window()
+        self.assertTrue(reopened.open_workspace(root), reopened.status.text())
+        self.assertEqual(reopened.gemx_options(), {'smoothing': 'strong'})
+
     def test_vggt_opt_controls_preserve_selection_when_camera_mode_bypasses_vggt(self):
         window = self.window()
         window.restore_workflow_options({'flow_options': {'vggt_opt': False}})
@@ -188,6 +260,20 @@ class DefaultSettingsTest(unittest.TestCase):
         self.assertFalse(window.selected_flow_options()['vggt_opt'])
         self.assertFalse(window.mamma_options()['vggt_opt'])
 
+    def test_flow_body_and_camera_defaults_preserve_legacy_project(self):
+        window = self.window()
+        self.choose(window, window.flow_body, 'soma_x')
+        self.choose(window, window.flow_camera_model, 'vggt_commercial')
+        window.save_default_settings()
+        second = self.window()
+        self.assertEqual(second.flow_body.currentData(), 'soma_x')
+        self.assertEqual(second.flow_camera_model.currentData(), 'vggt_commercial')
+        legacy = second.with_default_groups({'flow_options': {'camera_interval': 5}}, 'flowhmr')
+        second.restore_workflow_options(legacy)
+        self.assertEqual(second.flow_body.currentData(), 'smplh')
+        self.assertEqual(second.flow_camera_model.currentData(), 'vggt_omega')
+        self.assertEqual(second.flow_sampling.currentData(), 5)
+
     def test_save_then_new_window_and_new_video_start_from_saved(self):
         window = self.window()
         self.choose(window, window.flow_sampling, 5)
@@ -195,6 +281,14 @@ class DefaultSettingsTest(unittest.TestCase):
         window.flow_hamer.setChecked(True)
         window.hand_lock.setChecked(True)
         window.body_contact.setChecked(True)
+        window.knee_pin.setChecked(True)
+        window.stay_in_place.setChecked(True)
+        window.finger_smoothing.setChecked(True)
+        window.face_jaw.setChecked(True)
+        window.foot_lock.setChecked(False)
+        self.assertFalse(window.stay_in_place.isEnabled())
+        window.foot_lock.setChecked(True)
+        self.assertTrue(window.stay_in_place.isEnabled())
         window.save_default_settings()
         self.assertFalse(window.busy)
         self.assertEqual(window.log.toPlainText().splitlines()[-1],
@@ -203,7 +297,11 @@ class DefaultSettingsTest(unittest.TestCase):
         expected['flow_options'].update(camera_interval=5, hamer=True)
         expected['correction']['hand_lock'] = True
         expected['correction']['body_contact'] = True
+        expected['correction']['knee_pin'] = True
+        expected['correction']['stay_in_place'] = True
+        expected['correction']['finger_smoothing'] = True
         expected['track_face'] = True
+        expected['face_options']['jaw_from_lips'] = True
         second = self.window()
         self.assertEqual(self.state(second), expected)
         self.assertFalse(second.busy)
@@ -321,8 +419,12 @@ class DefaultSettingsTest(unittest.TestCase):
         window.save_default_settings()
         saved = self.read()[DEFAULTS]
         self.assertEqual(set(saved), {'gvhmr_options', 'flow_options', 'exmr_options', 'prompthmr_options',
-                                      'mamma_options', 'correction', 'track_face', 'processing_options'})
-        self.assertEqual(saved['correction'], dict(mode='flat', preset='normal', foot_lock=True, hand_lock=False, body_contact=False))
+                                      'mamma_options', 'gemx_options', 'correction', 'track_face', 'face_options',
+                                      'processing_options'})
+        self.assertEqual(saved['gemx_options'], dict(smoothing='off'))
+        self.assertEqual(saved['correction'], dict(mode='flat', preset='normal', foot_lock=True, hand_lock=False, body_contact=False,
+                                                     hand_floor_guard=False, knee_pin=False, stay_in_place=False,
+                                                     finger_smoothing=False))
         self.assertEqual(saved['prompthmr_options'], dict(interaction=True, camera='moving'))
         self.assertEqual(saved['mamma_options'], dict(vggt_opt=True))
         self.assertNotIn('result', json.dumps(saved))
@@ -375,6 +477,37 @@ class DefaultSettingsTest(unittest.TestCase):
             window.open_workspace(self.project(view=view))
             self.assertIs(window.track_face.isChecked(), expected)
             self.assertFalse(window.busy)
+
+    def test_face_options_follow_the_saved_capture_then_the_defaults(self):
+        from mocap.face_data import FILE
+        self.write({DEFAULTS: dict(face_options=dict(steady_blinks=True))})
+        window = self.window()
+        root = self.settings.parent.parent / 'capture'
+        root.mkdir()
+        (root / 'project.json').write_text('{}', encoding='utf-8')
+        with patch.object(window, 'face_project', return_value=root):
+            self.assertEqual(window.saved_face_options(),
+                             dict(sensitive_detection=False, jaw_from_lips=False, steady_blinks=True))
+            (root / FILE).write_bytes(b'')
+            self.assertEqual(window.saved_face_options(), BUILT_IN['face_options'])
+            (root / 'project.json').write_text(json.dumps({'face_options': {'jaw_from_lips': True}}), encoding='utf-8')
+            window.restore_track_face(True)
+        self.assertEqual(window.selected_face_options(),
+                         dict(sensitive_detection=False, jaw_from_lips=True, steady_blinks=False))
+        self.assertFalse(window.busy)
+
+    def test_face_options_follow_track_face_readiness_and_restore_refreshes_overlay(self):
+        window = self.window()
+        with patch.object(window, 'update_face_overlay') as refresh:
+            window.restore_track_face(False)
+            refresh.assert_called_once()
+        for busy, contact_saving in ((True, False), (False, True), (False, False)):
+            window.busy, window.contact_saving = busy, contact_saving
+            window.update_readiness()
+            enabled = not (busy or contact_saving)
+            self.assertEqual(window.track_face.isEnabled(), enabled)
+            for box in (window.face_sensitive, window.face_jaw, window.face_steady_blinks):
+                self.assertEqual(box.isEnabled(), enabled)
 
     def test_unreadable_files_keep_built_in_values(self):
         for content in (b'{"default_settings": {', b'\xff\xfe\x00', '[1, 2]', ' ' * (resource_safety.MAX_BYTES + 1),

@@ -8,10 +8,13 @@ from .result_artifacts import file_stat
 from .storage import atomic_json
 
 
-def code_identity():
+def code_identity(*, smoothed=False):
     from .paths import ROOT
     from .storage import sha256
-    return {name:sha256(ROOT/'mocap'/name) for name in ('mixamo_rig.py','mixamo_data.py','bvh_bind.py','source_pose_fit.py','rig_mesh.py','correction.py','correction_settings.py','anatomical_ik.py','hand_pose.py','source_animation.py','source_bvh.py','surface_roll.py','surface_landmarks.py','source_surface.py','fbx_bind.py')}
+    names = ('mixamo_rig.py','mixamo_data.py','bvh_bind.py','source_pose_fit.py','rig_mesh.py','correction.py','correction_settings.py','anatomical_ik.py','hand_pose.py','source_animation.py','source_bvh.py','surface_roll.py','surface_landmarks.py','source_surface.py','fbx_bind.py')
+    if smoothed:
+        names += ('finger_smoothing.py',)
+    return {name: sha256(ROOT/'mocap'/name) for name in names}
 
 
 def current(project,kind):
@@ -110,6 +113,7 @@ def prepare(project, result, emit=lambda *a, **k: None, body=None):
     if body is None:
         body = smplx.SMPLX(str(model), gender='neutral', num_pca_comps=12, flat_hand_mean=False, batch_size=1).eval()
     state = json.loads((project / 'project.json').read_text(encoding='utf-8')) if (project / 'project.json').exists() else {}
+    model_key = state.get('pipeline', {}).get('model', 'gvhmr')
     fps = float(state.get('fps', 30))
     from .camera_alignment import read as read_alignment, apply_smplx
     alignment=read_alignment(project)
@@ -144,7 +148,9 @@ def prepare(project, result, emit=lambda *a, **k: None, body=None):
         fbx_binding=prepare_fbx_bind(rig,rest,anatomy['vertices'],'smplx',fps)
         token = uuid.uuid4().hex[:12]
         stem = f'{kind}_rig-{token}'
-        files = {'frames_file': stem + '.npy', 'joints_file': stem + '-joints.npy', 'reference_joints_file': stem + '-reference.npy', 'asset_file': stem + '-asset.npz', 'bvh_file': stem + '.bvh'}
+        # Short suffixes keep both published and scratch arrays inside MAX_PATH
+        # for deeply nested takes. Readers use the file map, including on older rigs.
+        files = {'asset_file': stem + '-a.npz', 'bvh_file': stem + '.bvh'}
         pending = project / (kind + '_mixamo_pending.json')
         atomic_json(pending, dict(generation=token))
         arrays = []
@@ -152,21 +158,23 @@ def prepare(project, result, emit=lambda *a, **k: None, body=None):
         finished = False
         try:
 
-            def array(suffix, shape):
+            def array(suffix, shape, field=None):
                 path = project / (stem + suffix + '.npy')
+                if field is not None:
+                    files[field] = path.name
                 created.append(path)
                 value = np.lib.format.open_memmap(path, mode='w+', dtype=np.float32, shape=shape)
                 arrays.append(value)
                 return value
-            roots = array('-roots', (n, 3))
-            quats = array('-quats', (n, 22, 4))
-            frames = array('', (n, 52, 4, 4))
-            points_out = array('-joints', (n, 22, 3))
-            reference_out = array('-reference', (n, 22, 3))
-            fit_errors = array('-fit-errors', (n, 22))
-            distal_reference = array('-distal-reference', (n, 4, 3, 3))
-            distal_errors = array('-distal-errors', (n, 4))
-            facing_errors = array('-anatomical-facing-errors', (n, 4))
+            roots = array('-r', (n, 3))
+            quats = array('-q', (n, 22, 4))
+            frames = array('', (n, 52, 4, 4), 'frames_file')
+            points_out = array('-j', (n, 22, 3), 'joints_file')
+            reference_out = array('-jr', (n, 22, 3), 'reference_joints_file')
+            fit_errors = array('-fe', (n, 22))
+            distal_reference = array('-dr', (n, 4, 3, 3))
+            distal_errors = array('-de', (n, 4))
+            facing_errors = array('-af', (n, 4))
             display_output = None
             display_error = 0.0
             arm_pole_error = 0.0
@@ -177,11 +185,10 @@ def prepare(project, result, emit=lambda *a, **k: None, body=None):
             from .mesh_data import FRAME_FLOATS
             from .rig_mesh import make_binding
             display_binding = make_binding(body, rig, params['betas'][:1])
-            files['display_binding_file'] = stem + '-display-binding.npz'
+            files['display_binding_file'] = stem + '-db.npz'
             np.savez(project / files['display_binding_file'], **display_binding)
             created.append(project / files['display_binding_file'])
-            files['display_mesh_file'] = stem + '-display-mesh.npy'
-            display_output = array('-display-mesh', (n, FRAME_FLOATS))
+            display_output = array('-dm', (n, FRAME_FLOATS), 'display_mesh_file')
             distals = [7, 8, 20, 21]
             for first in range(0, n, 128):
                 end = min(n, first + 128)
@@ -227,6 +234,7 @@ def prepare(project, result, emit=lambda *a, **k: None, body=None):
                 roots[first:end] = root
                 quats[first:end] = Rotation.from_matrix(local[:, :22].reshape(-1, 3, 3)).as_quat().reshape(-1, 22, 4)[..., [3, 0, 1, 2]]
             report = {}
+            finger_params = params
             if kind.startswith('corrected_'):
                 report_source = project / (kind + '_correction.json')
                 contact_file = project / (kind + '_contacts.npz')
@@ -234,13 +242,20 @@ def prepare(project, result, emit=lambda *a, **k: None, body=None):
                 sources[report_source.name] = file_stat(report_source)
                 sources[contact_file.name] = file_stat(contact_file)
                 report = dict(source_correction_applied_once=True, second_target_correction=False, floor=saved['floor'], preset=saved.get('preset', 'normal'), source_warning=saved.get('warning', ''), policy='Fit selected corrected source directly; never correct target a second time')
+                from .correction_settings import supports_finger_smoothing
+                if (saved.get('options', {}).get('finger_smoothing') and supports_finger_smoothing(model_key, kind)
+                        and all(field in params and params[field].shape == (n, 45)
+                                for field in ('left_hand_pose', 'right_hand_pose'))):
+                    from .finger_smoothing import smoothed_hands, SIGMA_SECONDS
+                    finger_params = smoothed_hands(params, body, fps)
+                    report['finger_smoothing_sigma_frames'] = SIGMA_SECONDS * fps
             local_all = np.empty((n, 52, 3, 3), np.float32)
             for first in range(0, n, 128):
                 end = min(n, first + 128)
                 local = np.tile(np.eye(3), (end - first, 52, 1, 1))
                 local[:, :22] = Rotation.from_quat(quats[first:end, ..., [1, 2, 3, 0]].reshape(-1, 4)).as_matrix().reshape(-1, 22, 3, 3)
                 from .hand_pose import apply_fingers
-                apply_fingers(local,params,body,display_binding,first,end)
+                apply_fingers(local,finger_params,body,display_binding,first,end)
                 (positions, world) = fk(rig, roots[first:end], local)
                 fit_errors[first:end] = np.linalg.norm(positions[:, :22] - reference_out[first:end], axis=-1)
                 orthogonality_error = max(orthogonality_error, float(np.abs(world.transpose(0, 1, 3, 2) @ world - np.eye(3)).max()))
@@ -363,9 +378,9 @@ def prepare(project, result, emit=lambda *a, **k: None, body=None):
             if float(latest.get('fps', 30)) != fps:
                 raise ValueError('Frame rate changed while preparing export bones. Retry.')
             from .paths import ROOT
-            identity=code_identity()
+            identity=code_identity(smoothed=finger_params is not params)
             payload = dict(version=VERSION,kind=kind,frames=n,fps=fps,names=rig['names'],sources=sources,**files,
-                representation='smplx',source_model=state.get('pipeline',{}).get('model','gvhmr'),
+                representation='smplx',source_model=model_key,
                 model_path=str(model),model_stat=model_stamp,code=identity,
                 code_stats={name:file_stat(ROOT/'mocap'/name) for name in identity},
                 correction=report,source_fit=fit_summary,selected_source_fit=selected_summary,

@@ -86,8 +86,14 @@ def face_command(args, report):
         if not ids or not set(ids) <= available:
             raise ValueError('Choose a saved person ID from project inspect.')
         flags = ['--project', str(root)]
+        if getattr(args, 'body_model', None):
+            flags += ['--body-model', args.body_model]
         for ident in ids:
             flags += ['--person', str(ident)]
+        from .face_data import FACE_OPTIONS, saved_options
+        options = saved_options(root)
+        options.update({key: getattr(args, key) for key in FACE_OPTIONS if getattr(args, key, None) is not None})
+        flags += ['--face-options', json.dumps(options)]
         run_worker('face_track', flags, environment('auto'), report)
         archive = FaceArchive(root)
         return {'project': str(root), 'people': list(archive.ids)}
@@ -147,8 +153,8 @@ def batch(args, report):
     argument_parser = parser()
     queue = []
     for index, argv in enumerate(jobs, 1):
-        if not isinstance(argv,list) or not argv or argv[0] not in ('reconstruct','correct','export') or not all(isinstance(v,str) for v in argv):
-            raise ValueError(f'Batch job {index} must contain arguments for reconstruct, correct or export.')
+        if not isinstance(argv,list) or not argv or argv[0] not in ('reconstruct','correct','export','prepare-preview') or not all(isinstance(v,str) for v in argv):
+            raise ValueError(f'Batch job {index} must contain arguments for reconstruct, correct, prepare-preview or export.')
         try:
             job = argument_parser.parse_args(argv)
         except SystemExit as error:
@@ -189,10 +195,24 @@ def batch(args, report):
     return {'jobs': results, 'failed': any(not job['ok'] for job in results)}
 
 
+def option_ranges(edit, track, frames):
+    """Check the frame ranges given for an option track (``track``: its command-line name) in plain words."""
+    pair = lambda value: (isinstance(value, list) and len(value) == 2 and all(type(v) is int for v in value)
+                          and 0 <= value[0] < value[1])
+    if not isinstance(edit, list) or not all(map(pair, edit)):
+        raise ValueError(f'Frame ranges for {track} must be pairs of whole numbers [start, end], with start before end '
+                         f'(the first frame is 0; the end frame is not included).')
+    if any(end > frames for _, end in edit):
+        raise ValueError(f'Frame ranges for {track} must stay within the clip: it has {frames} frames, so an end can be '
+                         f'at most {frames}.')
+    return edit
+
+
 def contacts(args, report):
     from .cli_workflows import manifest, select_takes, selected_kind
     from .foot_contacts import read_contact_edits, save_edit
     from .motion_tools import RESULTS, base_result, result_is_current
+    from .option_tracks import OPTION_TRACKS
     from .result_artifacts import file_stat
 
     _, _, rows = select_takes(args)
@@ -201,17 +221,28 @@ def contacts(args, report):
     _, path, _ = rows[0]
     base = base_result(selected_kind(path, args.result))
     state = manifest(path)
-    if not result_is_current(path, base):
+    from .flow_soma import cli as soma
+    native = soma.native(args)
+    if not native and not result_is_current(path, base):
         raise ValueError('Reconstruct the base motion before editing contacts.')
-    if args.model == 'gemx':
+    edit_path = path
+    if native:
+        info = soma.session.saved(path)
+        if not info:
+            raise ValueError('Reconstruct SOMA-X first.')
+        edit_path, folder, pair = soma.session.resolve(path, info)
+        receipt = soma.session.context(pair)
+    elif args.model == 'gemx':
         from .gemx_correct import context
         receipt = context(path, state)
     else:
         names = dict.fromkeys((RESULTS[base][0], 'hmr4d_results.pt'))
         receipt = dict(frames=state['frames'], fps=state['fps'], sources={name:file_stat(path/name) for name in names})
-    ranges, body, revision, warning = read_contact_edits(path, base, receipt)
+    ranges, body, revision, warning = read_contact_edits(edit_path, base, receipt)
     if args.action == 'list':
-        if args.model == 'gemx':
+        if native:
+            track = soma.session.track(edit_path, pair, soma.session.read(folder/'correction.json'), info['revision'])
+        elif args.model == 'gemx':
             from .gemx_correct import contact_track, selected
             selection = selected(path, ignore_contacts=True, ignore_options=True)
             track = contact_track(path, selection[1], state) if selection else None
@@ -220,18 +251,37 @@ def contacts(args, report):
             track = load_contact_track(path, base)
         return {'project': str(path), 'ranges': ranges, 'revision': revision, 'warning': warning,
                 'automatic': track['automatic'][:4] if track else None,
+                **{track.key: body.get(track.key) for track in OPTION_TRACKS},
                 'frames': receipt['frames'], 'fps': receipt['fps']}
-    ranges = None
+    option = {track.command: track.key for track in OPTION_TRACKS}.get(args.track)
+    if option:  # One option track; the foot, hand and body timing stay as saved.
+        body = {key: track for key, track in body.items() if key != option}
+    else:
+        ranges = None
     if args.action == 'set':
         with args.ranges.open('rb') as source:
             raw = source.read(1024*1024+1)
         if len(raw) > 1024*1024:
             raise ValueError('The contact edit file exceeds 1 MiB.')
-        ranges = json.loads(raw.decode('utf-8-sig'))
-        if not isinstance(ranges,list) or any(not isinstance(track,list) or
-                any(not isinstance(pair,list) for pair in track) for track in ranges):
-            raise ValueError('Use two or four arrays of zero-based [start,end) ranges.')
-    record = save_edit(path, base, ranges, receipt, body=body)
+        try:
+            edit = json.loads(raw.decode('utf-8-sig'))
+        except ValueError:
+            if not option:
+                raise
+            raise ValueError(f'The file for {args.track} is not JSON. Write its frame ranges as [[start, end], ...].') from None
+        if option:
+            body[option] = option_ranges(edit, args.track, receipt['frames'])
+        else:
+            ranges = edit
+            if not isinstance(ranges,list) or any(not isinstance(track,list) or
+                    any(not isinstance(pair,list) for pair in track) for track in ranges):
+                # Frame ranges of one track without --track: name the option tracks they may be meant for.
+                one_track = isinstance(ranges, list) and bool(ranges) and all(
+                    isinstance(pair, list) and len(pair) == 2 and all(type(v) is int for v in pair) for pair in ranges)
+                hint = ' For the frames of a correction option, add ' + ' or '.join(
+                    f'--track {track.command}' for track in OPTION_TRACKS) + '.'
+                raise ValueError('Use two or four arrays of zero-based [start,end) ranges.' + (hint if one_track else ''))
+    record = save_edit(edit_path, base, ranges, receipt, body=body)
     return {'project': str(path), 'revision': record['revision'], 'apply_correction': True}
 
 
@@ -241,6 +291,9 @@ def prepare_preview(args, report):
     from .motion_tools import base_result, result_is_current, selected_export
 
     root, group, rows = select_takes(args)
+    from .flow_soma import cli as soma
+    if soma.native(args):
+        return soma.rebuild(args, root, rows, report)
     jobs = []
     for _, path, _ in rows:
         kind = selected_kind(path, args.result)

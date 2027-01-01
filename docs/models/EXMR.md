@@ -51,6 +51,10 @@ while its runtime and other weights stay separate. See [model download and reuse
 Camera and smoothing changes take effect on **Reconstruct 3D**, not on
 **Apply Correction**. Existing projects retain saved settings.
 
+For a calibrated clip, set [manual lens parameters](../USER_GUIDE.md#use-known-lens-parameters)
+before reconstruction. Both camera modes use the supplied intrinsics.
+Moving Camera also scales them to the SimpleVO frame resolution.
+
 After reconstruction, use **Adjust Camera** under **Camera** to fix a consistent
 tilt or height error. In a **Find person** scene, the camera and all reconstructed
 people move together. See the
@@ -66,6 +70,8 @@ people move together. See the
 3. Prepare models, choose camera settings and run **Reconstruct 3D**.
 4. Review the original and corrected motion. Edit foot/palm support intervals
    and **Apply Correction** when needed. This reuses inference results.
+   [Finger Smoothing](../USER_GUIDE.md#finger-smoothing) is available for the
+   corrected export skeleton.
 5. Use **File > Export...** (FBX, BVH or Blender) for the displayed applied source motion, or
    [import and retarget a character](../USER_GUIDE.md#character-retargeting).
 

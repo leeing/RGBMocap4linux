@@ -21,7 +21,7 @@ ASSET_LINKS={
     'flow_sam':'ckpts/sam-3d-body-dinov3/model.ckpt',
     'flow_sam_config':'ckpts/sam-3d-body-dinov3/model_config.yaml',
     'flow_mhr':'ckpts/sam-3d-body-dinov3/assets/mhr_model.pt',
-    'flow_vggt':'ckpts/vggt-omega/vggt_omega_1b_512.pt',
+
     'smplh':'assets/body_models/smplh/neutral/model.npz',
 }
 
@@ -111,6 +111,11 @@ def _moving_camera_intrinsics(root, scene):
         raise ValueError('FlowHMR scene camera estimation is incomplete. ' + message)
     try:
         with np.load(root / 'flow_camera.npz', allow_pickle=False) as data:
+            requested = camera_asset(scene.get('flow_options', {}))
+            actual = str(data.get('camera_model', 'vggt_omega'))
+            expected = 'vggt_commercial' if requested == 'flow_vggt_commercial' else 'vggt_omega'
+            if actual != expected or ('camera_sampling_interval' in data and int(data['camera_sampling_interval']) < 1):
+                raise ValueError('Camera does not match requested model')
             if 'k_space' in data and str(data['k_space']) != 'original_frame':
                 raise ValueError('expected original-frame camera intrinsics')
             expected_size = (scene['height'], scene['width'])
@@ -129,6 +134,10 @@ def _moving_camera_intrinsics(root, scene):
     )
     if not valid.any():
         raise ValueError('VGGT camera has no valid original-frame intrinsics. ' + message)
+    from .manual_lens import calibrated
+    manual = calibrated(scene)
+    if manual is not None:
+        return manual
     return np.median(matrices[valid], axis=0).astype(np.float32)
 
 
@@ -141,6 +150,32 @@ def _require_feature_intrinsics(project, expected):
         raise ValueError(message) from exc
     if not np.array_equal(actual, expected):
         raise ValueError(message)
+
+
+def camera_asset(options):
+    if options.get('camera_interval', 0) == -1:
+        return None
+    model = options.get('camera_model', 'vggt_omega')
+    if model not in ('vggt_omega', 'vggt_commercial'):
+        raise ValueError('Unsupported FlowHMR camera model')
+    return 'flow_vggt' if model == 'vggt_omega' else 'flow_vggt_commercial'
+
+
+def commercial_camera(project, state, emit):
+    from .models import BY_KEY, ready
+    from .flow_commercial import estimate
+    model = BY_KEY['flow_vggt_commercial']
+    if not ready(model):
+        raise ValueError('Import VGGT-1B-Commercial in FlowHMR Model Manager')
+    interval = camera_interval(state['frames'], state['flow_options']['camera_interval'])
+    emit('progress', current=0, total=0, message=f'Estimate VGGT-1B-Commercial camera (interval {interval})')
+    values = estimate(project, state, interval, model.path, emit)
+    if not all(np.isfinite(values[k]).all() for k in ('camera_RT_yup', 'K')):
+        raise ValueError('Non-finite Commercial camera output')
+    temp = project/'flow_camera.partial.npz'
+    np.savez(temp, **values, camera_model='vggt_commercial', camera_sha256=model.expected_sha256)
+    os.replace(temp, project/'flow_camera.npz')
+    return project/'flow_camera.npz'
 
 
 def identity(project,stage):
@@ -164,7 +199,9 @@ def identity(project,stage):
     # Export/rig improvements must not discard expensive camera/SAM/inference.
     functions={'flow_camera':(camera,camera_interval), 'flow_features':(features,_features), 'flowhmr':(infer,validate_motion)}
     if stage=='flow_export':
-        code={name:sha256(ROOT/'mocap'/name) for name in ('flow_export.py','source_pose_fit.py','mixamo_rig.py','bvh_bind.py','mixamo_data.py')}
+        code={name:sha256(ROOT/'mocap'/name) for name in ('source_pose_fit.py','mixamo_rig.py','bvh_bind.py')}
+        for name in ('flow_export.py','mixamo_data.py'):
+            code[name]=code_hash(ROOT/'mocap'/name)
     else:
         code={'adapter':alias(hashlib.sha256(''.join(inspect.getsource(f) for f in (*functions[stage],activate,load_tensor,save_tensor)).encode()).hexdigest())}
     from .motion_fps import ORIGINAL, saved_mode
@@ -173,15 +210,20 @@ def identity(project,stage):
         if native:
             code['motion_fps.py']=sha256(ROOT/'mocap/motion_fps.py')
         else:
-            # These exact revisions only introduce a separate Original FPS branch.
+            # These exact revisions only change the separate Original FPS branch.
             compatible={
                 '85cc5b407499303cb92ff36077d403691a8176c0324086466c5a9c18ed3f7ee6':
                 'b83371f5e3728a176771c18e42f282bfb8e1b81ca9d623c528aaf6cc3a6f5624',
                 '8164ae89a8ee83c9ee81e6e3fc2a64aa69b4df95f44695e2efec69483476174a':
                 '11164f85046c4548f58bc74298b34e1f01b6b4b33309b314f4307d7a37b72a1b',
+                # Original FPS decodes at the training rate (#131); 30 fps output is unchanged.
+                '489eee7dfe0b46f91bf11248592cf69fe670254a862e9226c36a9eae3960d8d7':
+                '11164f85046c4548f58bc74298b34e1f01b6b4b33309b314f4307d7a37b72a1b',
             }
             code['adapter']=compatible.get(code['adapter'],code['adapter'])
     upstream={'flow_camera':'flowhmr/utils/runtime_vggt_camera.py','flow_features':'flowhmr/utils/runtime_sam_features.py','flowhmr':'flowhmr/pipeline/pipeline_v2m.py'}.get(stage)
+    if stage == 'flow_camera' and camera_asset(root_state.get('flow_options', {})) != 'flow_vggt':
+        upstream = None
     if upstream:code[upstream]=sha256(UPSTREAM/'FlowHMR'/upstream)
     if stage in ('flow_camera','flow_features'):
         for name in ('memory_mode.py','gpu_offload.py','model_session.py'):code[name]=sha256(ROOT/'mocap'/name)
@@ -198,17 +240,33 @@ def identity(project,stage):
         code['hamer_boxes']=hamer
     if stage=='flowhmr' and hamer:code['hamer']=hamer_identity()
     import torch
+    keys = STAGE_REQUIREMENTS[stage]
+    asset = camera_asset(root_state.get('flow_options', {}))
+    if stage == 'flow_camera':
+        keys = (asset,) if asset else ()
     signature = dict(version=VERSION,stage=stage,inputs=files,camera_interval=selected if stage=='flow_camera' else None,
-        models={key:file_stat(BY_KEY[key].path) for key in STAGE_REQUIREMENTS[stage] if not (stage=='flow_camera' and selected==-1)},
+        models={key:file_stat(BY_KEY[key].path) for key in keys},
         code=code,runtime=[str(torch.__version__),torch.version.cuda],frames=state['frames'],fps=state['fps'],take=state.get('person_frames'))
     if native:
         signature['fps_rate']=[state['fps_num'],state['fps_den']]
-    if stage == 'flow_camera' and selected != -1:
+    if asset == 'flow_vggt_commercial' and stage in ('flow_camera','flow_features','flowhmr'):
+        signature['camera_model'] = 'vggt_commercial'
+        if stage == 'flow_camera':
+            code['commercial'] = sha256(ROOT/'mocap/flow_commercial.py')
+            code['commercial_adapter'] = hashlib.sha256(inspect.getsource(commercial_camera).encode()).hexdigest()
+            signature['checkpoint'] = BY_KEY[asset].expected_sha256
+            signature['bf16'] = torch.cuda.is_available() and torch.cuda.is_bf16_supported()
+    elif stage == 'flow_camera' and selected != -1:
         from .vggt_camera_opt import available, enabled
         requested = enabled(root_state.get('flow_options', {}))
         signature['vggt_opt'] = requested and available()
         if signature['vggt_opt']:
             code['vggt_camera_opt.py'] = sha256(ROOT/'mocap/vggt_camera_opt.py')
+    if stage in ('flow_camera', 'flow_features', 'flowhmr'):
+        from .manual_lens import calibrated
+        manual = calibrated(root_state)
+        if manual is not None:
+            signature['camera_intrinsics'] = manual.tolist()
     if stage == 'flow_features' and selected != -1:
         if any(state[axis] != root_state[axis] for axis in ('width', 'height')):
             raise ValueError('FlowHMR take and shared camera have different resolutions. Rebuild the take.')
@@ -242,9 +300,17 @@ def camera(project,emit,force=False):
         from .flow_camera import static_camera
         emit('progress',current=n,total=n,message='Use explicit locked static camera; VGGT skipped')
         target=project/'flow_camera.partial.npz'
-        np.savez(target,**static_camera(n,state['width'],state['height']))
+        from .manual_lens import calibrated
+        values = static_camera(n, state['width'], state['height'])
+        manual = calibrated(state)
+        if manual is not None:
+            values['K'][:] = manual
+        np.savez(target, **values)
         os.replace(target,project/'flow_camera.npz')
         return project/'flow_camera.npz'
+    from .models import BY_KEY
+    if camera_asset(state.get('flow_options',{})) == 'flow_vggt_commercial':
+        return commercial_camera(project, state, emit)
     emit('progress',current=0,total=0,message=f'Estimate one scene camera ({interval}-frame sampling)')
     from flowhmr.utils.runtime_vggt_camera import extract_vggt_camera
     target=project/'flow_camera.partial.npz'
@@ -262,7 +328,8 @@ def camera(project,emit,force=False):
         try:
             target.unlink(missing_ok=True)
             return extract_vggt_camera(str(project/'input.mp4'),output_npz=str(target),frame_range=(0,n-1),
-                expected_len=n,frame_interval=interval,keep_frames=False,camera_only=True,model_loader=loader)
+                expected_len=n,frame_interval=interval,keep_frames=False,camera_only=True,model_loader=loader,
+                checkpoint_path=str(BY_KEY['flow_vggt'].path))
         finally:
             for model in models:release(model)
             models.clear()
@@ -297,7 +364,7 @@ def _features(project, emit, low_memory, camera_intrinsics):
                       [0, focal, state['height']/2], [0, 0, 1]], np.float32)
     else:
         k = np.asarray(camera_intrinsics, dtype=np.float32)
-        emit('info', message='Using shared VGGT-Omega intrinsics for FlowHMR SAM features and placement.')
+        emit('info', message='Using the selected camera intrinsics for FlowHMR SAM features and placement.')
     fast=saved_fast_sam(project,state)
     options=acceleration_options(project,state)
     from .model_session import acquire, model_key
@@ -382,18 +449,17 @@ def infer(project,emit):
     from flowhmr.core.bodymodels.smpl_skeleton import SMPLSkeleton
     from .models import BY_KEY
     checkpoint=BY_KEY['flowhmr'].path
-    from .motion_fps import ORIGINAL, first_second, saved_mode, saved_rate
+    from .motion_fps import first_second
     state=json.loads((project/'project.json').read_text(encoding='utf-8'))
-    timing={'fps':float(saved_rate(state))} if saved_mode(state)==ORIGINAL else {}
     tokens=load_tensor(project/'flow_tokens.pt');n=len(tokens)
     if tokens.shape!=(n,3072) or not torch.isfinite(tokens).all():raise ValueError('Invalid cached SAM features; rerun feature extraction.')
     with np.load(project/'flow_camera.npz',allow_pickle=False) as data:rt=torch.from_numpy(data['camera_RT_yup'].copy())
     if tuple(rt.shape)!=(n,4,4):raise ValueError('Camera and body frame counts differ')
     from .model_session import acquire,model_key
     def build():
+        # The network predicts root velocity per frame of its 30 fps training clips, so decoding keeps
+        # fps=30 at every frame rate; the source rate would scale root travel and slide planted feet.
         config=load_yaml(str(BY_KEY['flow_config'].path))
-        if timing:
-            config['train_pipeline_args']['fps']=timing['fps']
         config['network_module_args'].update(attention_backend='query_batched',attention_query_chunk_size=256)
         pipeline=build_pipeline(config,device='cuda',ckpt=str(checkpoint),validation_steps=20)
         weights=load_tensor(checkpoint)
@@ -401,9 +467,7 @@ def infer(project,emit):
         if any(name not in weights or tuple(weights[name].shape)!=tuple(value.shape) for name,value in pipeline.named_parameters()):
             raise ValueError('FlowHMR checkpoint is missing required learned parameters. Repair its checkpoint and configuration.')
         return pipeline
-    pipeline=acquire(model_key('flowhmr',checkpoint,BY_KEY['flow_config'].path,**timing),build)
-    if timing and not math.isclose(float(pipeline.fps),timing['fps'],abs_tol=1e-9):
-        raise ValueError('FlowHMR did not adopt the Original FPS frame rate.')
+    pipeline=acquire(model_key('flowhmr',checkpoint,BY_KEY['flow_config'].path),build)
     emit('info',message='FlowHMR attention: query batches of 256; FP32, full temporal context, 20 ODE steps.')
     emit('progress',current=0,total=20,message='FlowHMR: integrate 20 ODE steps')
     from .flow_camera import relative_camera
@@ -456,7 +520,12 @@ def run_stage(project,stage,result,emit,force=False):
     root_state = json.loads((root / 'project.json').read_text(encoding='utf-8'))
     selected = root_state.get('flow_options', {}).get('camera_interval', 0)
     static = stage == 'flow_camera' and selected == -1
-    absent=[] if static else missing(stage)
+    asset = camera_asset(root_state.get('flow_options', {}))
+    if stage == 'flow_camera':
+        from .models import BY_KEY, ready
+        absent = [BY_KEY[asset]] if asset and not ready(BY_KEY[asset]) else []
+    else:
+        absent = missing(stage)
     from .flow_hamer import enabled as hamer_enabled,MODEL_KEYS
     if stage in ('flow_features','flowhmr') and hamer_enabled(project):
         from .models import BY_KEY,ready
@@ -464,6 +533,8 @@ def run_stage(project,stage,result,emit,force=False):
     if absent:raise ValueError('Open FlowHMR Model Manager and prepare: '+', '.join(m.name for m in absent))
     state=json.loads((project/'project.json').read_text(encoding='utf-8'))
     signature=identity(project,stage)
+    if stage == 'flowhmr' and selected == -1 and 'camera_intrinsics' in signature:
+        _require_feature_intrinsics(project, signature['camera_intrinsics'])
     if stage == 'flowhmr' and selected != -1:
         _require_feature_intrinsics(project, _moving_camera_intrinsics(root, root_state))
     receipt_path=project/(stage+'_receipt.json');pending=project/(stage+'_pending.json')
@@ -494,7 +565,8 @@ def run_stage(project,stage,result,emit,force=False):
         free,total=torch.cuda.mem_get_info()
     validate_length(n)
     if free is not None:set_memory_budget(free,total)
-    if not static:activate()
+    commercial = stage == 'flow_camera' and asset == 'flow_vggt_commercial' and project == root
+    if not static and not commercial:activate()
     atomic_json(pending,dict(stage=stage,started=time.time()))
     if stage=='flow_camera':output=camera(project,emit,force=force)
     elif stage=='flow_features':output=features(project,emit,signature.get('camera_intrinsics'))
@@ -515,6 +587,8 @@ def run_stage(project,stage,result,emit,force=False):
         if stage=='flow_features':outputs.append('flow_hand_boxes.npy')
         if stage=='flowhmr':outputs+=['flow_hamer_prediction.pt','flow_hamer_hands.npz','flow_hamer_receipt.json']
     committed_identity=identity(project,stage)
+    if stage == 'flow_camera' and committed_identity != signature:
+        raise RuntimeError('Camera settings changed during estimation. Reconstruct again.')
     if stage=='flow_features' and committed_identity!=signature:
         raise RuntimeError('SAM inputs or settings changed during extraction. Reconstruct 3D again; this extraction was not committed.')
     receipt=dict(identity=committed_identity,outputs={name:file_stat(project/name) for name in outputs})

@@ -48,6 +48,10 @@ the selected base result. If a requested variant is missing or stale, reconstruc
 it; the app reports it as unavailable rather than substituting another variant.
 Existing projects retain their saved selections.
 
+For a calibrated clip, use the [lens icon beside Adjust Camera](../USER_GUIDE.md#use-known-lens-parameters)
+before **Reconstruct 3D**. GVHMR uses this matrix for the camera input and
+refinement. Auto uses the frame dimensions and a centered principal point.
+
 After reconstruction, **Adjust Camera** under **Camera** lets you adjust the
 camera and motion placement for a take or a **Find person** scene. In a shared
 scene, one adjustment applies to all reconstructed people. See the
@@ -63,6 +67,8 @@ scene, one adjustment applies to all reconstructed people. See the
 3. Prepare models for enabled add-ons and run **Reconstruct 3D**.
 4. Review the selected result and correction. Foot contacts and palm support
    are edited on the timeline; **Apply Correction** reuses inferred motion.
+   If the selected result includes HandFlow, [Finger Smoothing](../USER_GUIDE.md#finger-smoothing)
+   can reduce jitter in the corrected export skeleton.
 5. **File > Export...** (FBX, BVH or Blender) follows the displayed applied result, including its
    enabled add-ons. [Character retargeting](../USER_GUIDE.md#character-retargeting)
    uses that source motion and applied contact timings.

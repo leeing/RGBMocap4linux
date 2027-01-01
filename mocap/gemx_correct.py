@@ -53,7 +53,8 @@ def selected(project, ignore_contacts=False, ignore_options=False):
         if (record['version'] != 1 or not re.fullmatch('[0-9a-f]{32}', generation)
                 or folder.resolve() != folder
                 or not current(project) or record['source'] != file_stat(project / RECEIPT)
-                or (not ignore_options and correction_options(record['options']) != correction_options(manifest(project).get('correction')))
+                or (not ignore_options and correction_options(record['options'], model='gemx')
+                    != correction_options(manifest(project).get('correction'), model='gemx'))
                 or (not ignore_contacts and record['revision'] != contact_revision(project, 'initial'))
                 or set(record['outputs']) != {POSE, MESH}
                 or any(file_stat(folder / name) != stamp for name, stamp in record['outputs'].items())):
@@ -142,6 +143,27 @@ def body_plan(neutral, surface, weights, parents, indices, rest):
     return dict(body_probes=probes, body_level=level, body_layout=layout_codes(layout))
 
 
+def hand_plan(surface, weights, parents, indices, rig_rest, pose):
+    """Hand Floor Guard: SOMA palm and finger points in the solver's wrist frames [n,2,K,3], fingers as inferred."""
+    import numpy as np
+    from .body_contacts import hand_vertices, role_weights
+
+    ids = hand_vertices(role_weights(weights, parents, indices))
+    if ids is None:
+        return {}
+    wrists = [indices[20], indices[21]]
+    neutral = rig_rest[wrists, :3, :3]
+    n = len(surface)
+    points = np.empty((n, 2, ids.shape[1], 3), np.float32)
+    for start in range(0, n, 256):
+        stop = min(n, start + 256)
+        world = np.asarray(pose[start:stop, wrists], np.float64)
+        rotation = world[..., :3, :3] @ neutral.swapaxes(-1, -2)
+        vertices = np.asarray(surface[start:stop, ids.reshape(-1)], np.float64).reshape(stop - start, *ids.shape, 3)
+        points[start:stop] = np.einsum('thji,thkj->thki', rotation, vertices - world[:, :, None, :3, 3])
+    return dict(hand_points=points)
+
+
 def run(project, cfg, emit):
     import numpy as np
     import torch
@@ -156,7 +178,7 @@ def run(project, cfg, emit):
     if not current(project):
         raise ValueError('The original SOMA result is unavailable.')
     state = manifest(project)
-    options = correction_options(state.get('correction'))
+    options = correction_options(state.get('correction'), model='gemx')
     stamp = file_stat(project / RECEIPT)
     revision = contact_revision(project, 'initial')
     n = state['frames']
@@ -216,6 +238,8 @@ def run(project, cfg, emit):
                     emit('progress', stage=STAGE, message='Motion Correction: reading SOMA body contact surface')
                     weights = layer.public_skinning_weights().detach().cpu().numpy()[:, 1:]
                     inputs.update(body_plan(neutral, surface, weights, rig['parents'], indices, rest))
+                    if options['hand_floor_guard']:
+                        inputs.update(hand_plan(surface, weights, rig['parents'], indices, rig['rest'], raw))
                 np.savez(plan, **inputs)
                 arguments = [project, plan, solved, report_path]
                 from .platform_paths import no_window_flags
@@ -237,7 +261,7 @@ def run(project, cfg, emit):
             finally:
                 corrected._mmap.close()
         if (not current(project) or file_stat(project / RECEIPT) != stamp or contact_revision(project, 'initial') != revision
-                or correction_options(manifest(project).get('correction')) != options):
+                or correction_options(manifest(project).get('correction'), model='gemx') != options):
             raise ValueError('Correction inputs changed while processing. Apply Correction again.')
         previous = selected(project, ignore_contacts=True, ignore_options=True)
         predecessor = previous[0].name if previous else None

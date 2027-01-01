@@ -21,14 +21,16 @@ and [model guides](models/README.md) for setup and required files.
 | Model key | Reconstruction options |
 | --- | --- |
 | `exmr` | Static or moving camera, smoothing and motion correction. |
-| `flowhmr` | Static or moving camera, automatic or explicit camera sampling, Fast SAM and HaMeR finger refinement. |
+| `flowhmr` | SMPL-H or experimental SOMA-X, static or moving camera, automatic or explicit camera sampling, Fast SAM and HaMeR finger refinement. |
 | `gvhmr` | Fixed camera, with optional HTD, FootMR and HandFlow. |
-| `gemx` | Native SOMA reconstruction and motion correction in the dedicated runtime. |
+| `gemx` | Native SOMA reconstruction and motion correction in the dedicated runtime. `--gemx-smoothing off`, `weak`, `normal` or `strong` sets optional body motion smoothing; off by default. |
 | `prompthmr` | People count, interaction, camera mode and `--gravity spec` or `--gravity geocalib`. Moving camera requires the optional camera runtime. |
 | `mamma` | Synchronized camera views with repeated `--camera-video`. Supply saved camera calibration with `--calibration`, or use automatic alignment. |
 
 Run ViDiHand2 reconstruction in the desktop workspace. Its checkpoints
 are available under `models list --workflow vidihand2`. [ViDiHand2 guide](FIRST_PERSON_ARMS.md)
+The [Track Object dialog](USER_GUIDE.md#object-tracking) and its object FBX export
+also use the desktop workspace.
 
 Without `--project`, reconstruction uses the desktop's default project
 location. An existing workspace must match the source video. `--start` and
@@ -43,12 +45,30 @@ IDs to select people for reconstruction. Add `--tracker sam31` for optional
 SAM 3.1 tracking. Set `--sam31-prompt` for a text prompt, `--sam31-time` for
 the marker time and repeat `--sam31-point X Y` for normalized image points.
 
+### FlowHMR body and camera models
+
+For the [commercial motion output settings](models/FLOWHMR.md#commercial-motion-outputs),
+use the following moving-camera example after preparing the files in Model Manager.
+The first command checks the required files. It does not verify usage rights.
+
+```powershell
+.\RGBMoCapCLI.cmd check --model flowhmr --body-model soma_x --camera-model vggt_commercial --json
+.\RGBMoCapCLI.cmd reconstruct "D:\clips\walk.mp4" --model flowhmr --project "D:\projects\walk-soma" --body-model soma_x --camera moving --camera-model vggt_commercial --no-hamer
+.\RGBMoCapCLI.cmd project inspect "D:\projects\walk-soma" --model flowhmr --body-model soma_x --json
+```
+
+For a fixed camera without zoom, replace `--camera moving --camera-model vggt_commercial`
+with `--camera static` on **reconstruct**. The **check** command assumes a
+moving camera. Keep `--body-model soma_x` when selecting the take for correction,
+preview or export. Omitting the body flag selects SMPL-H.
+
 ## Correct, edit contacts and export
 
 ```powershell
 .\RGBMoCapCLI.cmd correct "D:\projects\walk" --model flowhmr --preset strong
 .\RGBMoCapCLI.cmd correct "D:\projects\roll" --model flowhmr --mode flat --auto-floor --foot-lock --hand-lock --body-contact
 .\RGBMoCapCLI.cmd contacts list "D:\projects\walk" --model flowhmr --json
+.\RGBMoCapCLI.cmd contacts set "D:\projects\lift" "D:\lift_frames.json" --track stay-in-place --model flowhmr
 .\RGBMoCapCLI.cmd export "D:\projects\duet" --all-takes --output-dir "D:\out" --dry-run
 .\RGBMoCapCLI.cmd export "D:\projects\duet" --all-takes --format blend --combined --output "D:\out\duet"
 .\RGBMoCapCLI.cmd export "D:\projects\walk" --model flowhmr --fbx-profile ue5_mannequin --ue5-target quinn --output "D:\out\walk.fbx"
@@ -65,10 +85,28 @@ the marker time and repeat `--sam31-point X Y` for normalized image points.
   CLI contact edits and reset affect the foot and hand tracks. Use the
   desktop **Body** tracks to edit body timing. Run `correct` after setting
   or resetting manual contacts.
+- `contacts set PROJECT RANGES.json --track stay-in-place` sets the frames
+  **Stay in Place** works on, from one array of `[start, end)` pairs such as
+  `[[130, 480]]`. `[]` turns the option off on every frame. `--track
+  hand-floor-guard` does the same for **Hand Floor Guard**. Every other saved
+  track is kept. A file that is not one array of whole-number pairs with the
+  start before the end, or that ends past the clip, is refused with a message
+  that names the track. `contacts reset PROJECT --track ...` returns that
+  option to the whole clip. `contacts reset` without `--track` resets the foot
+  and hand tracks and keeps both option tracks, as the desktop **Reset Locks**
+  does. A file of ranges given without `--track` is refused with the names of
+  the `--track` values. `contacts list` shows both as
+  `stay_in_place` and `hand_floor_guard`; `null` means the whole clip. The
+  option itself is still turned on with `correct --stay-in-place` or
+  `--hand-floor-guard`.
 - `export` uses the saved motion result unless you specify `--result`.
   `--output` names one output and `--output-dir` generates filenames for
   individual takes. `--format blend --output D:\out\walk.blend` creates a
   new `D:\out\walk\` bundle containing `walk.blend` and its companion files.
+  Use `--body-mesh` to include a baked body or `--no-body-mesh` to omit it.
+  SMPL-H and SMPL-X default to off. FlowHMR SOMA-X and GEM-X default to on.
+  Keep the `.pc2` files in the bundle. Neither flag applies to `--whole-scene`,
+  which always includes the bodies.
   Use `--combined` for a shared timeline or `--whole-scene` for a native MAMMA
   scene. Both require `--output`. `--overwrite` is for existing FBX and BVH
   files. A Blender bundle always needs a new directory. Use `--dry-run` to
@@ -84,10 +122,10 @@ CLI reconstruction uses the standard 30 fps workflow. In the desktop app,
 choose [Original FPS](USER_GUIDE.md#motion-fps) to reconstruct at the source
 rate. CLI export follows the sample rate of the selected prepared take.
 
-For FlowHMR, `--camera static` or `--camera-interval -1` skips VGGT-Omega.
+For FlowHMR, `--camera static` or `--camera-interval -1` skips both VGGT camera models.
 Use `--camera-interval 0` for automatic moving-camera sampling, or select
 `1`, `2`, `5`, `10` or `30`. This sets the camera sample interval. Motion
-reconstruction still uses the full 30 fps working sequence.
+reconstruction still uses every working frame.
 
 Use `--vggt-opt` or `--no-vggt-opt` to set the lower-memory VGGT-Omega camera
 path for FlowHMR and MAMMA. The built-in default is on. FlowHMR Static Camera
@@ -117,9 +155,11 @@ Camera centers, body motion, and the source camera files stay unchanged.
 
 ```powershell
 .\RGBMoCapCLI.cmd face track "D:\projects\walk" --model flowhmr
+.\RGBMoCapCLI.cmd face track "D:\projects\dance" --model exmr --sensitive-detection --jaw-from-lips --steady-blinks
 .\RGBMoCapCLI.cmd face neutral "D:\projects\walk" --model flowhmr --person 1 --frame 5
 .\RGBMoCapCLI.cmd export "D:\projects\walk" --model flowhmr --face livelink_csv --output "D:\out\walk_face.fbx"
-.\RGBMoCapCLI.cmd character "D:\projects\walk" --model flowhmr --asset "D:\rigs\character.fbx" --output "D:\out\character.fbx"
+.\RGBMoCapCLI.cmd character "D:\projects\walk" --model flowhmr --asset "D:\rigs\character.fbx" --face --output "D:\out\character.fbx"
+.\RGBMoCapCLI.cmd character "D:\projects\walk" --model flowhmr --asset "D:\rigs\character.pmx" --face --output "D:\out\character.vmd"
 .\RGBMoCapCLI.cmd reference-fbx "D:\projects\walk" --model flowhmr --output "D:\out\reference.fbx"
 .\RGBMoCapCLI.cmd stream "D:\projects\walk" --model flowhmr --target unreal --face --wait 15 --loop
 ```
@@ -130,15 +170,37 @@ Camera centers, body motion, and the source camera files stay unchanged.
   export. Facial export and Unreal streaming use smoothed curves by
   default. `export --raw-face` selects raw curves. The export result lists
   face files and reports any face-export errors alongside saved body files.
+- `face track --sensitive-detection`, `--jaw-from-lips` and `--steady-blinks`
+  turn on the Track Face options; the `--no-` forms turn them off. Omitted
+  options keep the project's saved choice, and a new project starts with all
+  three off. The first two track faces again; Steady Blinks only changes
+  smoothed curves.
 - `character` retargets one take to an FBX, VRM or PMX character. The output
-  extension selects FBX or, for a PMX character, VMD. For VMD, use
+  extension selects FBX or, for a PMX character, VMD. Use a new filename in
+  an existing directory. For VMD, use
   `--vmd-placement origin` to center the start and keep travel, or
   `--vmd-placement in-place` to remove horizontal travel. The default keeps the
   original placement. Use `--vmd-root-bone center` to put root translation and
   rotation on センター and leave the master root free for placement in MMD.
   This requires a compatible PMX hierarchy. The default is `root`.
+  `--vmd-foot-ik` adds experimental foot IK position and rotation keys to the
+  VMD. Foot IK stays enabled for the whole take on compatible PMX legs.
+  Incompatible legs use baked FK throughout. Review any pose warnings from
+  the export before editing in MMD.
   See the [VMD import notes](USER_GUIDE.md#character-retargeting) when verifying
   the master root in Blender.
+  `character --face` bakes the take's tracked face into **Character shape keys
+  (FBX)** or **PMX Face and Eye Motion (VMD)**. FBX requires the mesh and uses ARKit
+  names or mapped PMX vertex morphs. VMD uses the original PMX names at 30 fps.
+  Both formats include supported PMX eye bone animation. Face export is off by
+  default and requires Track Face for the person.
+  Curves are smoothed and use the saved
+  neutral frame. Add `--raw-face` with `--face` to skip smoothing. A detection
+  gap holds the last tracked expression. Earlier frames use the first valid
+  expression. FBX face baking skips non-armature modifiers on meshes receiving
+  face weights to preserve their shape keys. For separate TXT or CSV files,
+  use `export --face txt` or `export --face livelink_csv`. `--dry-run` shows
+  the requested `face` choice.
   `reference-fbx` exports the body streaming reference rig.
 - For SMPL takes corrected with Flat Ground and Auto Floor Height, FBX, BVH
   and VMD export and streaming align the estimated motion floor to zero. Manual floor
@@ -152,6 +214,18 @@ Camera centers, body motion, and the source camera files stay unchanged.
   roll. Head and shoulder clearance preserves already locked hand and foot
   poses. To inspect the red contact markers, open the corrected project in
   the desktop and turn on **Lock**. [Body Contact guide](USER_GUIDE.md#body-contact)
+- `--hand-floor-guard` and `--knee-pin` (and their `--no-` forms) set the
+  optional [Body Contact settings](USER_GUIDE.md#body-contact-options). Both
+  default off and only take effect with `--body-contact` in `--mode flat`.
+  Knee Pin is experimental.
+- `--stay-in-place` and `--no-stay-in-place` set the experimental horizontal
+  root correction on `reconstruct` or `correct`. It defaults off, requires
+  `--foot-lock`, and uses automatic foot intervals and saved timing edits.
+- `--finger-smoothing` and `--no-finger-smoothing` set Finger Smoothing on
+  `reconstruct` or `correct`. It defaults off and is available for corrected
+  ExMR, MAMMA and GVHMR with HandFlow. The export skeleton smooths tracked
+  SMPL-X finger rotations with a 50 ms Gaussian standard deviation at any
+  motion frame rate.
 - Use `prepare-preview` to rebuild an older FBX/source reference from existing motion.
 - Use `stream --target blender` with the Blender receiver. `--port` overrides
   the Blender port. The receiver can request a bake of the saved take. Use

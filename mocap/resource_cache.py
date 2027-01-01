@@ -51,6 +51,27 @@ CAMERA_ALIGNMENT_COMPAT = {
     "5eb2b7e0dd378767aab348bb318dfaf7a6ab198f1ef92ee63189e93c88d4d923": "feec558f7957911972a548ac104d45bee277ef91fe998486dc19d9c4f65df8d3",  # mesh_data.py
 }
 
+
+# Finger smoothing is opt-in. Smoothed export bones follow the new corrected result.
+FINGER_SMOOTHING_COMPAT = {
+    "61a75f5de5cc14b9b2ce36fd8f3c44063ee42a0962a7ad4bf51b4f59f40f0902": "35be7304c000c4ee9eb68b6f8d9538134cd8a40f33583ab4c336c70f056fa6d5",  # worker.py
+    "044a229561dbad3d393d1b1ed4a4ab4cf54d296f3e3638547ba51fba3767379a": "a39b8c258dd5fd9d406664910500a854a66c230914e33afeb4f371a68047845f",  # worker.py on main
+    "e7011b3bff42b904a8f4afadbb8bb3d8fb6ce49cdc101cef6d5b355228644981": "bb049095a7188ddc31b5d5ab6133aaefb761c180f8e01c7b7dda36d7fb086c02",  # correction_settings.py
+    "11e4f3b25391a661dc50411f50d509548d08019b39b000a03930ca52834c2a8d": "bb049095a7188ddc31b5d5ab6133aaefb761c180f8e01c7b7dda36d7fb086c02",
+    "9dca043851da4059ab6c7026bec94b7ec9518bf4728acbc052d491546613876b": "6293c315aa11ab0bee8481d004bb77e0ffc1d05a193b40b29c2dd342ae511529",  # mixamo_data.py
+    "73cd3c7178d0c1cf514d0f4d10d9a4325095689646df4e404f4a9c79aa931735": "6293c315aa11ab0bee8481d004bb77e0ffc1d05a193b40b29c2dd342ae511529",
+    "b4fe1235ba68a52f03456a90cb27e3aa3419430b52b56aa50f3ffb7d5c652d4d": "987790a15c6fed5870cb73b77e049edcfcf8cad606ac2050bd709d48905df90b",  # flow_correction.py
+}
+
+# Only the generated mesh and rig filenames changed. Preserve inference
+# fingerprints as well as exports with valid, readable receipts.
+SHORT_PATH_COMPAT = {
+    "312cdc3d71ab496596c145d989dbcd420d613d993a8be86688d56c9da8c20939": "c45358ee2277c2eadd8effea503a6b12d47fa14ed93ca12a3561ef003316c128",  # flow_export.py
+    "006c6ccf6b5534ab6a6ca3f3bf6375edd6cb97536d53b0b714dd495e12a7dbf8": "5eb2b7e0dd378767aab348bb318dfaf7a6ab198f1ef92ee63189e93c88d4d923",  # mesh_data.py
+    "779cd61a332072c592b0ff0bf98910d9097998e26b31fb38845f2065c2ae1ebc": "73cd3c7178d0c1cf514d0f4d10d9a4325095689646df4e404f4a9c79aa931735",  # mixamo_data.py
+}
+
+
 # Cross-platform plumbing (interpreter paths, process/link helpers, platform
 # suffixes) changes no inference inputs; Windows retains its exact behavior.
 # Complete-byte matching: any later numerical edit still invalidates caches.
@@ -76,6 +97,8 @@ def alias(digest):
     """Identity value of reviewed source bytes; any other digest is its own identity."""
     if digest in PLATFORM_ONLY:
         return PLATFORM_ONLY[digest]
+    digest = SHORT_PATH_COMPAT.get(digest, digest)
+    digest = FINGER_SMOOTHING_COMPAT.get(digest, digest)
     digest = CAMERA_ALIGNMENT_COMPAT.get(digest, digest)
     digest = DEFAULT_VIDEO_PREPARATION.get(digest, digest)
     return DOWNLOAD_PROGRESS_ONLY.get(digest, LOGGING_ONLY.get(digest, POLICY_ONLY.get(digest, digest)))

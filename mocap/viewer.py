@@ -6,7 +6,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 from PySide6.QtCore import Qt, QPointF, QRectF, Signal
-from PySide6.QtGui import QColor, QPainter, QPen
+from PySide6.QtGui import QColor, QIcon, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import QWidget
 from .video_preview import PreviewDecoder
 from .video import frame_at_time
@@ -21,6 +21,7 @@ class VideoView(QWidget):
     frame_painted = Signal(int)
     decode_error = Signal(str)
     metadata_ready = Signal(object)
+    open_requested = Signal()
 
     def __init__(self):
         super().__init__()
@@ -30,6 +31,7 @@ class VideoView(QWidget):
         self.preview_rotation=0.
         self._external_saved=None
         self.frame = None
+        self._opening = False
         self.boxes = self.observed = self.keypoints = self.confidence = None
         self.index = 0
         self.requested_index = 0
@@ -43,11 +45,39 @@ class VideoView(QWidget):
         self._source_key = None
         self.timeline_requested_index = 0
         self.show_observations = True
+        self.obscure_video, self.hide_video, self.pixel_block = self.privacy_settings()
+        self._obscured_frame = None
+        self._obscured_key = None
         self.projected_overlay = None
         self.actor_color = None
         self.zoom = 1.0
         self.pan = QPointF()
         self._pan_position = None
+
+    @staticmethod
+    def privacy_settings():
+        from .local_choices import saved
+        value = saved('video_privacy')
+        if not isinstance(value, dict):
+            return False, False, 24
+        mode = value.get('mode', 'normal')
+        block = value.get('block', 24)
+        if not isinstance(block, int) or not 8 <= block <= 128:
+            block = 24
+        return mode == 'pixelated', mode == 'hidden', block
+
+    def pixelated_image(self, image):
+        block = self.pixel_block
+        small = image.scaled(max(1, image.width()//block), max(1, image.height()//block),
+                             Qt.IgnoreAspectRatio, Qt.FastTransformation)
+        return small.scaled(image.size(), Qt.IgnoreAspectRatio, Qt.FastTransformation)
+
+    def thumbnail_icon(self, image):
+        if image is None or image.isNull() or self.hide_video:
+            return QIcon()
+        if self.obscure_video:
+            image = self.pixelated_image(image)
+        return QIcon(QPixmap.fromImage(image))
 
     def reset_view(self):
         self.zoom = 1.0
@@ -90,7 +120,10 @@ class VideoView(QWidget):
         event.accept()
 
     def mousePressEvent(self, event):
-        if event.button() == Qt.MiddleButton and self.frame is not None:
+        if event.button() == Qt.LeftButton and self.frame is None and not (self.external_mode or self._opening):
+            self.open_requested.emit()
+            event.accept()
+        elif event.button() == Qt.MiddleButton and self.frame is not None:
             self._pan_position = event.position()
             self.setCursor(Qt.ClosedHandCursor)
             event.accept()
@@ -145,7 +178,9 @@ class VideoView(QWidget):
         self.timeline_start = timeline_start
         self.native_fps = None
         self.native_timing = None
+        self._opening = True
         self.frame = None
+        self._obscured_frame = None
         self.boxes = self.observed = self.keypoints = self.confidence = None
         if self.decoder is None:
             self.decoder = PreviewDecoder(parent=self)
@@ -166,7 +201,9 @@ class VideoView(QWidget):
 
     def _failed(self, generation, message):
         if self.decoder is not None and self.sender() is self.decoder and generation == self.generation:
+            self._opening = False
             self._source_key = None
+            self.update()
             self.decode_error.emit(message)
 
     def shutdown(self):
@@ -180,6 +217,8 @@ class VideoView(QWidget):
             decoder.wait()
             decoder.deleteLater()
         self.frame = None
+        self._opening = False
+        self._obscured_frame = None
 
     def closeEvent(self, event):
         self.shutdown()
@@ -206,6 +245,7 @@ class VideoView(QWidget):
 
     def _present(self, index, image):
         if self.external_mode:return
+        self._opening = False
         self.index, self.frame = (self.timeline_requested_index if self.timeline_fps else index), image
         self.update()
         self.frame_presented.emit(self.index)
@@ -237,7 +277,14 @@ class VideoView(QWidget):
         painter.fillRect(self.rect(), QColor(theme_color("#202020", "#f1f3f6") if self.frame is None else "#202020"))
         if self.frame is None:
             painter.setPen(QColor(theme_color("#afbdd2")))
-            painter.drawText(self.rect(), Qt.AlignCenter, "Open a video to begin\nMP4 · MOV · AVI")
+            if not self.external_mode:
+                message = ("Opening video…" if self._opening else
+                           "Click to open a video (Ctrl+O)\nor drop it into the workspace\nMP4 · MOV · AVI")
+                painter.drawText(self.rect(), Qt.AlignCenter | Qt.TextWordWrap, message)
+            return
+        if self.hide_video:
+            painter.setPen(QColor(theme_color("#afbdd2")))
+            painter.drawText(self.rect(), Qt.AlignCenter, "Video is hidden for privacy")
             return
         rect = self.image_rect()
         angle=0. if self.external_mode else self.preview_rotation%360
@@ -246,7 +293,14 @@ class VideoView(QWidget):
             painter.translate(rect.center());painter.rotate(angle);rect=QRectF(-w*ratio/2,-h*ratio/2,w*ratio,h*ratio)
         else:ratio = rect.width() / self.source_size[0]
         offset_x, offset_y = rect.x(), rect.y()
-        painter.drawImage(rect, self.frame)
+        frame = self.frame
+        if self.obscure_video:
+            key = (frame.cacheKey(), self.pixel_block)
+            if self._obscured_frame is None or self._obscured_key != key:
+                self._obscured_frame = self.pixelated_image(frame)
+                self._obscured_key = key
+            frame = self._obscured_frame
+        painter.drawImage(rect, frame)
         if self.show_observations and self.boxes is not None and self.index < len(self.boxes):
             box = self.boxes[self.index]
             seen = bool(self.observed[self.index])

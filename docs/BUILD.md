@@ -99,6 +99,7 @@ checking existing models.
 | Blender bundles | `mocap/blend_export.py`, `blend_multicam_export.py`, `blend_export_worker.py`, `blend_support.py`, `blend_export_scene.py`, `blend_multicam_scene.py` |
 | Camera preview/overlay | `mocap/camera_tracks.py`, `camera_ui.py`, `camera_reference.py`, `camera_background.py`, `camera_background_worker.py` |
 | Git setup/update | `install.cmd`, `update.cmd`, `tools/git_bootstrap.ps1`, `tools/git_managed_install.py`, `tools/git_update.py`, `installer/runtime-lock.json` |
+| Git launcher | `installer/Launcher.cs`, `tools/build_launcher.py`, `assets/rgbmocap.ico` (built into the ignored `RGBMoCap.exe`) |
 
 Run `app.py` from `.venv` while editing. Worker changes are loaded by their own
 profile processes; C++ changes require rebuilding the native correction module.
@@ -114,7 +115,7 @@ $env:RGBMOCAP_BLENDER = 'C:\Tools\Blender-4.5\blender.exe'
 ```
 
 Character UI and processing live in `mocap/character_ui.py`, `character_data.py`
-and `mocap/retarget/`. Standard Mixamo, VRM and PMX mappings are automatic.
+and `mocap/retarget/`. Standard Mixamo, Unreal Mannequin, VRM and PMX mappings are automatic.
 Custom bone mapping and hair/clothing simulation are not implemented.
 
 ## Required model and auxiliary data

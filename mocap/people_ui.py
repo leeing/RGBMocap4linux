@@ -8,13 +8,14 @@ from collections import OrderedDict
 from pathlib import Path
 
 from PySide6.QtCore import Qt, QSize, QRect, Signal, QPersistentModelIndex, QEvent
-from PySide6.QtGui import QColor, QIcon, QPixmap, QPainter, QPen
+from PySide6.QtGui import QColor, QPixmap, QPainter, QPen
 from PySide6.QtWidgets import (QWidget,QFrame,QVBoxLayout,QHBoxLayout,QLabel,QPushButton,
     QListWidget,QListWidgetItem,QColorDialog,QComboBox,QFileDialog,QTabWidget,QCheckBox,
     QStyledItemDelegate,QStyleOptionViewItem,QToolTip,QStyle,QMenu,QInputDialog,QMessageBox,QLayout)
 
 from .people_store import load_people,save_people,root_for,safe_child,DEFAULT_COLOR
 
+PERSON_THUMBNAIL_ROLE = Qt.UserRole + 2
 
 PEOPLE_HELP = (
     'Reconstruct 3D automatically tracks one person. For several people or a specific person, '
@@ -49,6 +50,7 @@ class PersonColorDelegate(QStyledItemDelegate):
 
 class PeopleList(QListWidget):
     characterMenuRequested=Signal(str,object)
+    objectMenuRequested=Signal(str,object)
     colorRequested=Signal(int)
     renameRequested=Signal(int)
 
@@ -77,6 +79,8 @@ class PeopleList(QListWidget):
         ident=index.data(Qt.UserRole)
         if isinstance(ident,str) and ident.startswith('character:'):
             self.characterMenuRequested.emit(ident,event.globalPos());return
+        if isinstance(ident,str) and ident.startswith('object:'):
+            self.objectMenuRequested.emit(ident,event.globalPos());return
         menu=QMenu(self)
         action=menu.addAction('Rename...')
         try:
@@ -114,6 +118,8 @@ class PeopleList(QListWidget):
 
 
 class MovieFooter(QWidget):
+    minimum_width_changed = Signal(int)
+
     def __init__(self, controls):
         super().__init__()
         self.setObjectName('editorHeader')
@@ -138,12 +144,21 @@ class MovieFooter(QWidget):
         super().resizeEvent(event)
         self.fit()
 
+    def event(self, event):
+        handled = super().event(event)
+        if event.type() == QEvent.Type.LayoutRequest:
+            self.fit()
+        return handled
+
     def fit(self):
         controls = [control for control in self.controls if not control.isHidden()]
         widths = [max(control.sizeHint().width(), control.minimumWidth()) for control in controls]
         margins = self.column.contentsMargins()
         padding = margins.left() + margins.right()
-        self.setMinimumWidth(max(widths, default=0) + padding)
+        minimum_width = max(widths, default=0) + padding
+        if minimum_width != self.minimumWidth():
+            self.setMinimumWidth(minimum_width)
+            self.minimum_width_changed.emit(minimum_width)
         available = self.width() - padding
         spacing = self.column.spacing()
         groups = []
@@ -162,7 +177,9 @@ class MovieFooter(QWidget):
             for row, group in zip(self.rows, groups):
                 for control in group:
                     row.insertWidget(row.count() - 1, control)
-        self.setFixedHeight(self.column.sizeHint().height())
+        height = self.column.sizeHint().height()
+        if height != self.minimumHeight() or height != self.maximumHeight():
+            self.setFixedHeight(height)
 
 
 class PeopleWorkspace:
@@ -196,6 +213,8 @@ class PeopleWorkspace:
         if self.people_root is None:return
         from .motion_tools import base_result
         kind=self.active_result
+        if self.soma_active():
+            kind='soma_x/'+kind
         key=(str(self.people_root),kind)
         if key==self._scene_key and not force:return
         if self._scene_key and self.scene_data:
@@ -209,7 +228,7 @@ class PeopleWorkspace:
             for scene in self.scene_cache.values():scene.close()
             self.scene_cache.clear()
         asset=self.preview_data.mesh_asset if self.preview_data else None
-        self.scene_loader.request(self.people_root,kind,asset,self.scene_cache.get(key))
+        self.scene_loader.request(self.people_root,kind,asset,None if self.soma_active() else self.scene_cache.get(key))
 
     def people_scene_ready(self,generation,scene):
         if generation!=self.scene_loader.generation:
@@ -227,6 +246,8 @@ class PeopleWorkspace:
 
         self.restore_workspace_camera(consume=True)
         if hasattr(self,'camera_tools'):self.camera_tools.sync()
+        self.sync_object_readiness()
+        if self.selected_object() is not None:self.update_foot_contacts()
 
     def sync_shared_floor_controls(self):
         if self.people_root is None:
@@ -234,6 +255,11 @@ class PeopleWorkspace:
             self.floor_height_label.setText('Floor Height (World Y)')
             self.floor_description.setText('Enable Correction Floor below the viewport to preview this height.\nHigher values raise the correction floor.\nApply Correction updates the motion.')
             self.sync_correction_floor_preview()
+            return
+        if self.soma_active():
+            self.auto_floor.setText('Auto Floor Height')
+            self.floor_height_label.setText('Floor Height (Shared World Y)')
+            self.floor_description.setText('Auto aligns each take to the common ground. Apply Correction updates all reconstructed takes.')
             return
         from .scene_floor import ensure_config,current_resolution
         options=ensure_config(self.people_root);resolved=current_resolution(self.people_root)
@@ -295,21 +321,23 @@ class PeopleWorkspace:
         self.people_tabs.setObjectName('peopleTabs')
         tabs_layout.addWidget(self.people_tabs)
         people_page = QWidget()
-        self.people_tabs.addTab(people_page, 'People')
+        self.people_tabs.addTab(people_page, 'Track')
         self.people_tabs.addTab(self.build_stream_page(), 'Stream')
         self.people_tabs.currentChanged.connect(self.stream_tab_changed)
         column = QVBoxLayout(people_page)
         column.setContentsMargins(6,6,6,6);column.setSpacing(5)
         header=QHBoxLayout()
-        header.addWidget(QLabel('People'));header.addStretch()
+        header.addWidget(QLabel('Tracks'));header.addStretch()
         self.people_help_button=QPushButton('?')
         self.people_help_button.setFixedWidth(26)
-        self.people_help_button.setAccessibleName('People Help')
-        self.people_help_button.setToolTip('Show how to choose, rename and display people.')
+        self.people_help_button.setAccessibleName('Track Help')
+        self.people_help_button.setToolTip('Show how to work with person and object tracks.')
         self.people_help_dialog=QMessageBox(self)
-        self.people_help_dialog.setWindowTitle('People Help')
+        self.people_help_dialog.setWindowTitle('Track Help')
         self.people_help_dialog.setTextFormat(Qt.PlainText)
-        self.people_help_dialog.setText(PEOPLE_HELP)
+        self.people_help_dialog.setText(PEOPLE_HELP + '\n\nAfter FlowHMR reconstruction, use Track Object to '
+            'track a sphere, rod or box. Moving-camera clips require VGGT-Ω OPT. '
+            'Right-click an object row for Edit Transform, Contact, export or deletion.')
         self.people_help_dialog.setStandardButtons(QMessageBox.Close)
         self.people_help_button.clicked.connect(self.people_help_dialog.open)
         header.addWidget(self.people_help_button)
@@ -323,6 +351,7 @@ class PeopleWorkspace:
         self.people_list.itemChanged.connect(self.person_checked)
         self.people_list.colorRequested.connect(self.choose_person_color)
         self.people_list.renameRequested.connect(self.rename_person)
+        self.people_list.objectMenuRequested.connect(self.object_menu)
         column.addWidget(self.people_list,1)
         self.person_takes = QComboBox()
         self.person_takes.setAccessibleName('Visible motion interval')
@@ -338,17 +367,22 @@ class PeopleWorkspace:
         movie = QWidget()
         movie_layout = QVBoxLayout(movie)
         movie_layout.setContentsMargins(0,0,0,0);movie_layout.setSpacing(0)
-        video.setMinimumWidth(260)
+        video.setMinimumWidth(200)
+        video.setMinimumHeight(64)
         movie_layout.addWidget(video,1)
         self.build_mamma_thumbnails(movie_layout)
         self.find_person_button = QPushButton('Find person')
         self.find_person_button.setToolTip(tooltip_text('Find people in the video so you can choose who to reconstruct. Useful for multiple people or a specific person.'))
         self.find_person_button.clicked.connect(self.find_people)
+        self.track_object_button = QPushButton('Track Object')
+        self.track_object_button.setEnabled(False)
+        self.track_object_button.clicked.connect(self.open_object_tracking)
         self.people_tracker = QComboBox()
         self.people_tracker.setAccessibleName('Person tracking model')
         self.people_tracker.addItem('Default', 'default')
         self.people_tracker.addItem('SAM 3.1', 'sam31')
         self.people_tracker.setToolTip('Choose the person tracker used by Find person.')
+        self.people_tracker.currentIndexChanged.connect(self.gemx_settings_changed)
         self._sam31_prompt = 'person'
         self.motion_fps = QComboBox()
         self.motion_fps.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToContents)
@@ -358,7 +392,7 @@ class PeopleWorkspace:
         self.motion_fps.currentIndexChanged.connect(self.change_motion_fps)
         self.rife_interpolation = QCheckBox('RIFE Frame Interpolation')
         self.rife_interpolation.setToolTip('Use RIFE 4.9 to bring video below 30 fps to 30 fps before offline reconstruction. Download the optional weights in Model Manager. The original video is preserved.')
-        self.movie_footer = MovieFooter((self.find_person_button, self.people_tracker,
+        self.movie_footer = MovieFooter((self.find_person_button, self.track_object_button, self.people_tracker,
                                          self.motion_fps, self.rife_interpolation))
         movie_layout.addWidget(self.movie_footer)
         layout.addWidget(movie,1)
@@ -425,6 +459,7 @@ class PeopleWorkspace:
         self.find_person_button.setEnabled(enabled and self.video_readable)
         self.people_list.setEnabled(enabled)
         self.person_takes.setEnabled(enabled)
+        self.sync_object_readiness()
 
     def reset_people(self):
         self.clear_people_scene()
@@ -452,7 +487,9 @@ class PeopleWorkspace:
                     self._single_actor=preferences(project)
                     self._single_actor.update(frames=manifest['frames'], observations=manifest['frames'])
                     self._single_actor_project=Path(project)
-                    self.update_single_actor_row('1 primary person reconstructed')
+                    source_id = manifest.get('gemx_tracking', {}).get('person')
+                    self.update_single_actor_row(f'SAM 3.1 source: #{source_id}' if source_id else
+                                                 '1 primary person reconstructed')
             elif (Path(project)/'tracking.npz').is_file():self.begin_single_tracking(project,loading=True)
             return
         self._single_actor = self._single_actor_project = None
@@ -471,7 +508,7 @@ class PeopleWorkspace:
                 item.setData(Qt.UserRole+1,person['color'])
                 item.setFlags(item.flags()|Qt.ItemIsUserCheckable)
                 item.setCheckState(Qt.Checked if person.get('checked') else Qt.Unchecked)
-                item.setIcon(self.person_icon(person))
+                self.set_person_thumbnail(item, self.person_thumbnail(person))
                 item.setToolTip(tooltip_text(f"{person['name']} | {person['observations']} observed frames\nCheck to reconstruct and show; select to edit. Right-click to rename."))
                 self.people_list.addItem(item)
                 if person['id']==ident:self.people_list.setCurrentItem(item)
@@ -520,8 +557,7 @@ class PeopleWorkspace:
             item.setData(Qt.UserRole,1);item.setData(Qt.UserRole+1,person['color'])
             item.setFlags(item.flags()|Qt.ItemIsUserCheckable)
             item.setCheckState(Qt.Checked if person['checked'] else Qt.Unchecked)
-            thumbnail=person.get('thumbnail')
-            item.setIcon(QIcon(QPixmap.fromImage(thumbnail)) if thumbnail is not None else QIcon())
+            self.set_person_thumbnail(item, person.get('thumbnail'))
             count=person.get('observations',0)
             item.setToolTip(tooltip_text(f"{person['name']} | GEM-X primary person\nCheck to show in the viewport." if self.model_choice.currentData()=='gemx' else
                 f"{person['name']} | Automatic single-person target | {count} observed frames\n"
@@ -565,7 +601,22 @@ class PeopleWorkspace:
             self.reset_people()
             self.set_people_note('Tracking failed.' if self.failed else 'Tracking cancelled.')
 
-    def person_icon(self,person):
+    def set_person_thumbnail(self, item, image):
+        item.setData(PERSON_THUMBNAIL_ROLE, image)
+        item.setIcon(self.video_view.thumbnail_icon(image))
+
+    def refresh_person_thumbnails(self):
+        blocked = self.people_list.blockSignals(True)
+        try:
+            for index in range(self.people_list.count()):
+                item = self.people_list.item(index)
+                image = item.data(PERSON_THUMBNAIL_ROLE)
+                if image is not None:
+                    item.setIcon(self.video_view.thumbnail_icon(image))
+        finally:
+            self.people_list.blockSignals(blocked)
+
+    def person_thumbnail(self,person):
         pixmap=QPixmap(40,56);pixmap.fill(Qt.transparent)
         painter=QPainter(pixmap)
         thumbnail=safe_child(self.people_root,person['preview'])/'thumbnail.png'
@@ -573,7 +624,7 @@ class PeopleWorkspace:
             image=QPixmap(str(thumbnail)).scaled(40,56,Qt.KeepAspectRatio,Qt.SmoothTransformation)
             painter.drawPixmap((40-image.width())//2,(56-image.height())//2,image)
         painter.end()
-        return QIcon(pixmap)
+        return pixmap.toImage()
 
     def checked_people(self):
         if self.people_state:return [p for p in self.people_state['people'] if p.get('checked')]
@@ -596,6 +647,7 @@ class PeopleWorkspace:
 
     def person_checked(self,item):
         if self._people_syncing:return
+        if self.object_checked(item):return
         if hasattr(self,'character_checked') and self.character_checked(item):return
         if self.people_state is None:
             if self._single_actor:
@@ -607,12 +659,27 @@ class PeopleWorkspace:
         ident=item.data(Qt.UserRole)
         person=next(p for p in self.people_state['people'] if p['id']==ident)
         person['checked']=item.checkState()==Qt.Checked
+        if person['checked'] and self.model_choice.currentData() == 'gemx':
+            blocked = self.people_list.blockSignals(True)
+            try:
+                for other in self.people_state['people']:
+                    other['checked'] = other['id'] == ident
+                for i in range(self.people_list.count()):
+                    row = self.people_list.item(i)
+                    if isinstance(row.data(Qt.UserRole), int) and row is not item:
+                        row.setCheckState(Qt.Unchecked)
+            finally:
+                self.people_list.blockSignals(blocked)
         save_people(self.people_root,self.people_state)
         self.sync_scene_visibility()
+        if self.model_choice.currentData() == 'gemx':
+            self.sync_gemx_target()
 
     @batch_readiness
     def person_selected(self,item,previous=None):
-        if self._people_syncing or item is None or self.busy or self.contact_saving:return
+        if self._people_syncing:return
+        self.update_foot_contacts()
+        if item is None or self.busy or self.contact_saving:return
         if isinstance(item.data(Qt.UserRole),str):
             self.update_readiness();return
         self.activate_person(item.data(Qt.UserRole))
@@ -699,6 +766,8 @@ class PeopleWorkspace:
         self.slider.person_name=active['name'] if active else None
         self.slider.update()
         self.sync_scene_visibility()
+        if self.model_choice.currentData() == 'gemx':
+            self.sync_gemx_target()
 
     def export_person_name(self,project):
         if self.people_state:
@@ -734,6 +803,8 @@ class PeopleWorkspace:
         from .sam31_runtime import SUPPORTED
         if self.people_tracker.currentData() == 'sam31' and self.model_choice.currentData() in SUPPORTED:
             return self.find_people_sam31()
+        if self.model_choice.currentData() == 'gemx':
+            return
         from .models import missing
         unavailable=missing('people')
         if unavailable:
@@ -773,6 +844,9 @@ class PeopleWorkspace:
         self.stop_playback()
         from .video import frame_time
         first, end = self.processing_range()
+        if self.model_choice.currentData() == 'gemx' and not 4 <= round((end-first)*30) <= 1800:
+            self.show_gemx_start_error('Trim to 4–1,800 frames at 30 fps (up to 60 seconds).')
+            return
         mark_time = self.source_offset + frame_time(self.info, self.video_view.index)
         dialog = PromptDialog(self, self.video_view.frame, self._sam31_prompt)
         if not dialog.exec():
@@ -785,7 +859,8 @@ class PeopleWorkspace:
         self._sam31_prompt = prompt
         from .workflow_jobs import sam31_arguments
         options = sam31_arguments(prompt, mark_time, points)
-        if self.people_root is not None:
+        # GEM-X prepare rechecks the original video's digest before reusing a discovery.
+        if self.people_root is not None and self.model_choice.currentData() != 'gemx':
             manifest = json.loads((self.people_root/'project.json').read_text(encoding='utf-8'))
             root_start = float(manifest['start'])
             root_end = min(float(manifest['end']), root_start + manifest['frames'] / manifest['fps'])
@@ -801,10 +876,10 @@ class PeopleWorkspace:
         if self.busy:return True
         selected=self.checked_people()
         if not selected:
-            self.status.setText('Check at least one person in the People list to extract motion.')
+            self.status.setText('Check at least one person in the Track tab to extract motion.')
             return True
         from .models import missing
-        unavailable=[model for stage in stages for model in ([] if self.model_choice.currentData()=='flowhmr' and stage=='flow_camera' and self.flow_sampling.currentData()==-1 else missing('flow_export' if self.model_choice.currentData()=='flowhmr' and stage in ('correct','export') else stage))]
+        unavailable = self.missing_for_stages(stages)
         if unavailable:
             self.status.setText('Prepare the required motion models first.');self.open_model_manager();return True
         root_manifest=json.loads((self.people_root/'project.json').read_text(encoding='utf-8'))
@@ -846,7 +921,10 @@ class PeopleWorkspace:
         if found is not None:
             self._people_found_root=None
             self.load_project(found, keep_current_options=True)
-            self.status.setText(f'{self.people_list.count()} people found. Check people to extract; select a row to preview.')
+            if self.model_choice.currentData() == 'gemx':
+                self.status.setText('SAM 3.1 tracking complete. Check one person and click Reconstruct 3D.')
+            else:
+                self.status.setText(f'{self.people_list.count()} people found. Check people to extract; select a row to preview.')
         if not self._people_batch:return
         self._people_batch=False
         self._people_inference_jobs=[];self._people_post_jobs=[]
@@ -866,7 +944,8 @@ class PeopleWorkspace:
             return []
         people=self.people_state['people'] if people is None else people
         choices=[]
-        kind=self.active_result
+        native = getattr(self, 'soma_active', lambda: False)()
+        kind = self.selected_result() if native else self.active_result
         edits=self.contact_tracks.get(base_result(kind),{})
         for person in people:
             takes=person.get('takes',[])
@@ -877,14 +956,21 @@ class PeopleWorkspace:
                 active=project==self.project
                 pending=active and kind.startswith('corrected_') and (self.contact_saving or edits.get('unsaved'))
                 try:
-                    source=self.current_export() if active else selected_export(project,kind)
-                    issue=diagnose_take(project,kind,pending) if source is None else None
+                    if native:
+                        from .flow_soma.jobs import export_source
+                        if active and self.soma_pending():
+                            raise ValueError('Apply pending correction edits first.')
+                        source, _ = export_source(project,kind)
+                        issue = None
+                    else:
+                        source=self.current_export() if active else selected_export(project,kind)
+                        issue=diagnose_take(project,kind,pending) if source is None else None
                 except (OSError,ValueError,KeyError,TypeError) as error:
                     from .storage import path_error_message
                     source=None
                     issue=TakeIssue('Prepare Preview', 'Saved take data could not be verified. '+path_error_message(error),
                                     'Select the take and click Prepare Preview.')
-                if source is not None and validate_scene:
+                if source is not None and validate_scene and not native:
                     from .scene_export import context
                     try:
                         context(self.people_root,project)
@@ -902,7 +988,7 @@ class PeopleWorkspace:
         if paths is None:
             people=self.checked_people() if self.people_state is not None else []
             if not people:
-                raise ValueError('Check a person in the People list to export their takes.')
+                raise ValueError('Check a person in the Track tab to export their takes.')
             for person in people:
                 if not person.get('takes'):
                     problems.append(f"{person['name']}\nReason: This person has no saved takes.\nWhat to do: Run Reconstruct 3D.")
@@ -921,6 +1007,7 @@ class PeopleWorkspace:
 
     def export_checked_people(self, files):
         options = self._source_export_options
+        kind = self.selected_result() if options.get('flow_soma') else self.active_result
         fmt = options['format']
         if len(files)==1:
             choice=files[0]
@@ -930,7 +1017,7 @@ class PeopleWorkspace:
             from .blend_export_ui import choose_combined
             target = choose_combined(self)
             if target is not None:
-                self.submit_fbx_exports([(choice.project,self.active_result,choice.source,target) for choice in files])
+                self.submit_fbx_exports([(choice.project,kind,choice.source,target) for choice in files])
             return
         folder=QFileDialog.getExistingDirectory(self,'Export Checked Takes')
         if folder:
@@ -939,5 +1026,5 @@ class PeopleWorkspace:
             used={p.name.casefold() for p in Path(folder).iterdir()}
             for choice in files:
                 target=export_path(folder,choice.stem,used,suffix='.'+fmt)
-                copies.append((choice.project,self.active_result,choice.source,target))
+                copies.append((choice.project,kind,choice.source,target))
             self.submit_fbx_exports(copies)

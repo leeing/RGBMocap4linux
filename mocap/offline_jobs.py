@@ -51,6 +51,8 @@ def request_for(args, video):
         raise ValueError('--interaction applies to PromptHMR.')
     if model == 'gemx' and (args.people is not None or args.camera not in (None, 'static')):
         raise ValueError('GEM-X uses a single actor and fixed camera.')
+    if model != 'gemx' and getattr(args, 'gemx_smoothing', None) is not None:
+        raise ValueError('--gemx-smoothing applies to GEM-X.')
 
     state = {}
     previous = {}
@@ -113,15 +115,27 @@ def request_for(args, video):
                 if v is not None:
                     values[key] = v
             source['options'] = options(values)
+        elif model == 'gemx':
+            from .gemx_options import options
+            from .local_choices import saved
+            defaults = saved('default_settings') or {}
+            values = state.get('gemx_options', defaults.get('gemx_options', {}))
+            try:
+                values = options(values)
+            except ValueError:
+                values = options()
+            if getattr(args, 'gemx_smoothing', None) is not None:
+                values['smoothing'] = args.gemx_smoothing
+            source['gemx_options'] = values
     first = 0.0 if args.start is None else args.start
     last = duration if args.end is None else args.end
     if (not math.isfinite(first) or not math.isfinite(last) or not 0 <= first < last <= duration + 1e-6
             or not 4 <= round((last - first) * 30) <= 1800):
         raise ValueError('Choose 4–1800 frames at 30 fps within the common video range.')
     last = min(duration, last)
-    exmr, correction, compute = chosen_settings(args, state)
     selected = state.get('pipeline', {}).get('result', 'corrected_initial')
     enabled = args.correction if args.correction is not None else selected.startswith('corrected_')
+    exmr, correction, compute = chosen_settings(args, state, result='corrected_initial' if enabled else 'initial')
     rife = args.rife if args.rife is not None else bool(state.get('interpolation'))
     interpolation = next((value for fps in fps_values if (value := recipe(rife, fps))), '')
     required = [f'{model}_assets']
@@ -173,6 +187,8 @@ def reconstruct(args, video, report):
     request, corrected, missing, exmr, compute = request_for(args, video)
     plan = dict(model=model, project=request['root'], stages=MOTION_TOOLS[model].stages(),
                 result='corrected_initial' if corrected else 'initial')
+    if model == 'gemx':
+        plan['gemx_options'] = request['gemx_options']
     if args.dry_run:
         return {**plan, 'dry_run': True, 'missing_models': missing,
                 'range_seconds': [request['start'], request['end']]}
