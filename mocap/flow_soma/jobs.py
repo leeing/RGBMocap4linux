@@ -4,6 +4,7 @@ import uuid
 
 from . import session
 from ..paths import ROOT
+from ..platform_paths import runtime_python
 from ..storage import sha256
 
 
@@ -39,7 +40,7 @@ def rebuild(project, *, options=None):
 
 def command(project, key, request, correct):
     session.stamp(project)
-    return [str(ROOT/'runtime/python.exe'), '-I', '-B', '-u', '-X', 'utf8',
+    return [str(runtime_python(ROOT / 'runtime')), '-I', '-B', '-u', '-X', 'utf8',
             str(ROOT/'tools/flow_soma_job.py'), '--project', str(project),
             '--generation', key, '--options', json.dumps(request),
             *(['--correct-only'] if correct else [])]

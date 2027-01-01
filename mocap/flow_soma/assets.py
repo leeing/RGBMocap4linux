@@ -1,9 +1,11 @@
 """Verify the reviewed calibration set before loading numeric data."""
 from functools import lru_cache
 import hashlib
+import os
 from pathlib import Path
 
 from ..paths import MODELS, ROOT
+from ..platform_paths import runtime_python
 
 INSTALLED = MODELS / 'flow_soma' / 'calibration'
 # ROOT is the application directory for both frozen GUI and Python workers.
@@ -63,19 +65,31 @@ def calibration_issue():
 
 
 def runtime_issue(*, correct_only=False, fast=True):
-    required = ['runtime/python.exe', 'tools/flow_soma_job.py', 'tools/flow_soma_correct.py',
-                'tools/flow_soma_static.py', 'runtime_flow',
-                'third_party/KimodoMotionCorrection/bin/_motion_correction.cp310-win_amd64.pyd']
-    if not correct_only:
-        required.extend(('requirements-windows.txt', 'worker_boot.py',
-                         'third_party/FlowHMR/assets/motion_stats.json',
-                         'third_party/FlowHMR/flowhmr/core/framework/loaders.py',
-                         'third_party/FlowHMR/third_party/dinov3/hubconf.py',
-                         'third_party/FlowHMR/third_party/' + ('fast-' if fast else '') + 'sam-3d-body/sam_3d_body/__init__.py'))
+    if not runtime_python(ROOT / 'runtime').is_file():
+        name = 'runtime/python.exe' if os.name == 'nt' else 'runtime/bin/python'
+        return f'Missing SOMA-X runtime component ({name}). Repair the installation.'
+    required = ['tools/flow_soma_job.py', 'tools/flow_soma_correct.py',
+                'tools/flow_soma_static.py', 'runtime_flow']
     for name in required:
         path = ROOT / name
         if not (path.is_dir() if name == 'runtime_flow' else path.is_file()):
-            return f'Missing SOMA-X runtime component ({name}). Repair the Windows installation.'
+            return f'Missing SOMA-X runtime component ({name}). Repair the installation.'
+    if os.name == 'nt':
+        name = 'third_party/KimodoMotionCorrection/bin/_motion_correction.cp310-win_amd64.pyd'
+        if not (ROOT / name).is_file():
+            return f'Missing SOMA-X runtime component ({name}). Repair the installation.'
+    elif not any((ROOT / 'third_party/KimodoMotionCorrection/bin').glob('_motion_correction*.so')):
+        return ('Missing SOMA-X runtime component '
+                '(third_party/KimodoMotionCorrection/bin/_motion_correction*.so). '
+                'Repair the installation.')
+    if not correct_only:
+        for name in ('requirements-windows.txt', 'worker_boot.py',
+                     'third_party/FlowHMR/assets/motion_stats.json',
+                     'third_party/FlowHMR/flowhmr/core/framework/loaders.py',
+                     'third_party/FlowHMR/third_party/dinov3/hubconf.py',
+                     'third_party/FlowHMR/third_party/' + ('fast-' if fast else '') + 'sam-3d-body/sam_3d_body/__init__.py'):
+            if not (ROOT / name).is_file():
+                return f'Missing SOMA-X runtime component ({name}). Repair the installation.'
     return ''
 
 

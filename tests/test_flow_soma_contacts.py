@@ -53,7 +53,8 @@ class ContactTests(unittest.TestCase):
         assets = MODELS / 'gemx'
         if not all((assets / name).is_file() for name in SURFACE_ASSETS):
             raise unittest.SkipTest('No SOMA neutral assets')
-        if not list((ROOT/'third_party/KimodoMotionCorrection/bin').glob('_motion_correction*.pyd')):
+        mc_bin = ROOT / 'third_party/KimodoMotionCorrection/bin'
+        if not (list(mc_bin.glob('_motion_correction*.pyd')) or list(mc_bin.glob('_motion_correction*.so'))):
             raise unittest.SkipTest('No native solver')
         cls.sk, cls.contacts = sk, contacts
         n = 45

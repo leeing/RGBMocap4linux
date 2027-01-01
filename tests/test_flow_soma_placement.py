@@ -1,6 +1,7 @@
 """SOMA-X placement and private installation tests without large model assets."""
 import hashlib
 import json
+import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
@@ -10,6 +11,7 @@ import numpy as np
 
 from mocap.camera_tracks import at, centers
 from mocap.flow_soma import assets, placement
+from mocap.platform_paths import runtime_python
 from mocap.storage import sha256
 
 
@@ -70,13 +72,18 @@ class PlacementTests(unittest.TestCase):
     def test_runtime_preflight_distinguishes_correction_from_reconstruction(self):
         with patch.object(assets, 'ROOT', self.folder):
             (self.folder / 'runtime_flow').mkdir()
-            for name in ('runtime/python.exe', 'tools/flow_soma_job.py',
+            py = runtime_python(self.folder / 'runtime')
+            py.parent.mkdir(parents=True, exist_ok=True)
+            py.touch()
+            for name in ('tools/flow_soma_job.py',
                          'tools/flow_soma_correct.py', 'tools/flow_soma_static.py'):
                 path = self.folder / name
-                path.parent.mkdir(exist_ok=True)
+                path.parent.mkdir(parents=True, exist_ok=True)
                 path.touch()
             self.assertIn('KimodoMotionCorrection', assets.runtime_issue(correct_only=True))
-            module = self.folder / 'third_party/KimodoMotionCorrection/bin/_motion_correction.cp310-win_amd64.pyd'
+            mod_name = ('_motion_correction.cp310-win_amd64.pyd' if os.name == 'nt'
+                        else '_motion_correction.cpython-310-x86_64-linux-gnu.so')
+            module = self.folder / 'third_party/KimodoMotionCorrection/bin' / mod_name
             module.parent.mkdir(parents=True)
             module.touch()
             self.assertFalse(assets.runtime_issue(correct_only=True))

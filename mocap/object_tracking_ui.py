@@ -1,6 +1,7 @@
 """Object masks, job progress and object rows in the motion workspace."""
 
 import json
+import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from time import monotonic
@@ -17,6 +18,8 @@ from .object_tracks import (MAX_FRAMES, POSE_POINT_COUNTS, commit_track, contact
                             frame_at, load_object_camera, load_track, pose_points_ready, read_objects, remove_track, track_folder,
                             write_objects)
 from .paths import ROOT
+from .platform_paths import runtime_python
+from .process_group import kill_group, own_session
 from .storage import atomic_json
 from .viewer import VideoView
 
@@ -159,6 +162,7 @@ class ObjectTrackingDialog(QDialog):
         self.temp = TemporaryDirectory(prefix='rgbmocap-object-')
         self.folder = Path(self.temp.name)
         self.process = QProcess(self)
+        own_session(self.process)
         self.process.readyReadStandardOutput.connect(self.progress_events)
         self.process.readyReadStandardError.connect(self.log_events)
         self.process.finished.connect(self.job_finished)
@@ -432,9 +436,10 @@ class ObjectTrackingDialog(QDialog):
     def start(self, stage):
         self.pause()
         try:
-            exe = runtime_root() / 'runtime_exmr' / 'python.exe'
+            exe = runtime_python(runtime_root() / 'runtime_exmr')
             if not exe.is_file():
-                raise ValueError('The ExMR runtime is missing. Run install.cmd before object tracking.')
+                installer = 'install.cmd' if os.name == 'nt' else './install_linux.sh'
+                raise ValueError(f'The ExMR runtime is missing. Run {installer} before object tracking.')
             if stage == 'mask':
                 from .sam31_runtime import location
                 location(runtime_root())
@@ -545,6 +550,7 @@ class ObjectTrackingDialog(QDialog):
     def reject(self):
         if self.stage is not None:
             self.cancelled = True
+            kill_group(self.process.processId())
             self.process.kill()
             return
         self.pause()
