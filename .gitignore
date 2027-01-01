@@ -129,6 +129,8 @@ third_party/**/.git/
 .synced_*.json
 /outputs/
 /output/
+/uploads/
+/exports/
 /videos/
 /mocap_data/
 /tmp/

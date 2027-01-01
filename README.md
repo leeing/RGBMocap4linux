@@ -17,7 +17,7 @@
 
 ### 2. 远程优先：既能无头自动化，也能随时在手边打开完整界面
 很多时候，显卡在远端 Linux 机器或云端，而人坐在 MacBook 或轻薄本前。项目把“远程使用”作为一等公民来设计：
-- **远程图形桌面（VNC / 浏览器 noVNC）**：一条命令即可在无头服务器上拉起完整的 3D 硬件加速界面，支持 **macOS 原生屏幕共享（`⌘ + K`）** 与 **浏览器免客户端直连**（如顶部截图所示，即在 MacBook 上直接操控远端 Linux 的完整 3D 视口与角色重定向预览），用完即关；
+- **远程图形桌面（VNC / noVNC / Web Kiosk）**：一条命令即可在无头服务器上拉起完整的 3D 硬件加速界面，支持 **macOS 原生屏幕共享（`⌘ + K`）** 与 **浏览器免客户端直连**（如顶部截图所示，即在 MacBook 上直接操控远端 Linux 的完整 3D 视口与角色重定向预览），用完即关；另提供单应用无边框浏览器模式 `./rgbmocap-web.sh start`（KasmVNC 主力、可选 `--backend selkies`，内置文件收发桥）；
 - **无头命令行（CLI）**：不需要任何图形界面，就能在纯 SSH 终端里完成硬件体检、权重管理、批量推理、接触修正与 FBX / BVH / Blender 导出。
 
 ### 3. 把远程 Google Colab 变成“即用即走”的弹性算力
@@ -45,8 +45,9 @@
 ./install_linux.sh --algo flow --skip-blender
 ./rgbmocap-cli.sh run --video demo.mp4 --model flowhmr --export-fbx out.fbx
 
-# 2. 启动远程图形桌面（MacBook 屏幕共享 / 浏览器 noVNC 直连）
+# 2. 启动远程图形桌面（MacBook 屏幕共享 / noVNC，或单应用无边框 Web Kiosk）
 ./rgbmocap-vnc.sh start
+./rgbmocap-web.sh start   # KasmVNC 单应用浏览器模式（可选 --backend selkies，内置文件收发桥）
 
 # 3. Google Colab 一键按算法部署（自动复用 Drive 单包缓存）
 bash colab_deploy.sh --algo flow --drive-root /content/drive/MyDrive/RGBMocap

@@ -246,6 +246,77 @@ VNC_PASSWORD='your8chr' ./rgbmocap-vnc.sh passwd   # 修改 8 位 VNC 专用密�
 3. **Safari / Chrome 浏览器一键直连（noVNC，需 `--listen-all`）**：直接打开 `http://<Tailscale或局域网IP>:6080/vnc.html?autoconnect=true&resize=scale`，输入 VNC 专用密码即可进入完整的 RGB MoCap 1080p 硬件加速桌面；
 4. 若在远程桌面内关闭了主程序窗口，桌面不会断开——在空白桌面处**右键单击**即可通过菜单重新打开 **Launch RGB MoCap**、终端或 `doctor` 体检。
 
+#### 单应用 Web Kiosk：KasmVNC 主力 + Selkies 可选 (`./rgbmocap-web.sh`)
+
+若你希望直接在浏览器里获得接近原生客户端的**单应用无边框体验**（窗口随浏览器动态缩放、内置上传/下载桥接），可以使用 `./rgbmocap-web.sh` 作为 `./rgbmocap-vnc.sh` 的互补方案。它对上游 UI **零重写**（不修改任何 `mocap/*.py`），通过 Openbox 规则让 `RGB MoCap*` 主窗口自动 `decor=no` / `maximized=yes` 并使弹出对话框保持有边框居中显示（`decor=yes`），同时默认启用自签名 **HTTPS** 与 `0600` 权限凭据（`~/.rgbmocap-web/password` 与 `kasmpasswd`，默认用户名 `rgbmocap`）。
+
+| 特性 | `./rgbmocap-vnc.sh`（TigerVNC + noVNC） | `./rgbmocap-web.sh`（默认 KasmVNC） | `./rgbmocap-web.sh --backend selkies` |
+| :--- | :--- | :--- | :--- |
+| 默认显示号 / 端口 | `:1` / RFB `5901` + noVNC `6080` | `:2` / Web `6901` + File Bridge `6902` | `:3` / Web `8080` + File Bridge `8081` |
+| 主要客户端 | macOS 屏幕共享（`⌘ + K`）与 noVNC | 浏览器直连（Chromium / Firefox 推荐） | 浏览器直连（现代 `selkies` WebSockets / `--webrtc`；兼容旧版 `selkies-gstreamer`） |
+| 动态分辨率缩放 | 关闭（兼容 macOS 探测） | 开启，随浏览器窗口自适应缩放 | 开启，随浏览器窗口自适应缩放 |
+| 窗口模式 | 完整桌面 | Openbox 无边框单应用 Kiosk（对话框居中） | Openbox 无边框单应用 Kiosk（对话框居中） |
+| 内置文件收发桥 | 无 | 纯标准库 HTTP/HTTPS File Bridge | 纯标准库 HTTP/HTTPS File Bridge |
+| 隔离音频 | 无 | 可选 PulseAudio 空汇流排 `rgbmocap_out` | 可选 PulseAudio 空汇流排 `rgbmocap_out` |
+| 默认传输安全 | `VncAuth`（默认绑定 `127.0.0.1`） | 默认自签名 HTTPS + `0600` 密码（`127.0.0.1`） | 现代 `selkies` 支持 HTTPS；旧版 `selkies-gstreamer` 仅流端口为 HTTP（文件桥仍为 HTTPS） |
+
+> **说明**：KasmVNC 直连浏览器认证时建议使用 **Chromium / Firefox**（Safari 在部分场景下处理 KasmVNC HTTP Basic Auth 存在兼容问题）。首次访问自签名 HTTPS 地址时，浏览器会提示证书不受信任，确认继续即可；若要免证书警告，推荐保持默认 `127.0.0.1` 并通过 SSH 隧道访问，或自行替换为受信任证书。
+
+**安装依赖（Ubuntu / Debian）**：
+
+```bash
+# 1. 核心桌面与工具（可选附带隔离音频 pulseaudio / pulseaudio-utils）
+sudo apt-get update && sudo apt-get install -y \
+  openbox x11-xserver-utils x11-utils fonts-noto-cjk fonts-wqy-microhei xterm openssl \
+  pulseaudio pulseaudio-utils
+
+# 2. 主力后端 KasmVNC：从 GitHub Releases 下载对应 Ubuntu/Debian 的 kasmvncserver .deb 并安装
+#    https://github.com/kasmtech/KasmVNC/releases
+sudo apt-get install -y ./kasmvncserver_*.deb
+
+# 3. 可选后端 Selkies（现代 WebSockets/WebRTC 版或发行包 / AppImage）
+#    https://github.com/selkies-project/selkies
+pip install selkies
+```
+
+**常用命令**：
+
+```bash
+# 检查主机工具、后端、GPU 渲染节点与安装建议
+./rgbmocap-web.sh doctor
+
+# 启动默认 KasmVNC 会话（:2，Web https://127.0.0.1:6901，文件桥 https://127.0.0.1:6902）
+./rgbmocap-web.sh start
+
+# 常用选项组合
+./rgbmocap-web.sh start --listen-all   # 绑定 0.0.0.0（受密码认证保护）
+./rgbmocap-web.sh start --http         # 关闭 TLS，改用明文 HTTP
+./rgbmocap-web.sh start --hw3d         # 开启 KasmVNC DRI3 硬件 3D（需 /dev/dri/renderD*）
+./rgbmocap-web.sh start --no-files     # 禁用内置文件收发桥
+./rgbmocap-web.sh start --no-audio     # 禁用隔离 PulseAudio null sink (rgbmocap_out)
+./rgbmocap-web.sh start --dry-run      # 仅校验配置并打印计划命令与地址，不落盘不启动
+
+# 切换可选 Selkies 后端（:3，Web 8080，文件桥 8081；默认 WebSockets，可加 --webrtc）
+./rgbmocap-web.sh start --backend selkies
+./rgbmocap-web.sh start --backend selkies --webrtc
+
+# 会话管理与密码更新（支持 WEB_PASSWORD 环境变量或终端交互输入）
+./rgbmocap-web.sh status
+./rgbmocap-web.sh restart
+./rgbmocap-web.sh stop
+./rgbmocap-web.sh passwd
+```
+
+**本地 SSH 隧道访问示例**（保持默认 `--localhost` 绑定）：
+
+```bash
+ssh -L 6901:127.0.0.1:6901 -L 6902:127.0.0.1:6902 user@<server-ip>
+```
+
+连接后在本地浏览器打开 `https://127.0.0.1:6901`（KasmVNC 界面）与 `https://127.0.0.1:6902`（文件收发桥），输入用户名 `rgbmocap`（可通过 `--user` / `WEB_USER` 修改）及启动输出或 `passwd` 设置的密码。
+
+**文件收发桥目录约定**：`tools/web_file_bridge.py` 以 `RGB_MOCAP_DATA`（默认仓库根目录）为数据根，开放 `uploads/`（自动创建，支持上传/列表/下载/删除）与 `exports/`（自动创建，支持列表/下载/删除）；`projects/` 在文件桥中**严格只读**（仅允许列表与下载，禁止上传与删除）。
+
 ---
 
 ### 3.2 无头服务器 CLI 完整指南 (`./rgbmocap-cli.sh`)
