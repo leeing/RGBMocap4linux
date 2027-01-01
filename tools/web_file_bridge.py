@@ -22,29 +22,46 @@ import ipaddress
 import json
 import mimetypes
 import os
+import re
 import secrets
 import signal
 import socket
 import socketserver
 import ssl
 import stat
+import subprocess
 import sys
+import tarfile
+import tempfile
 import threading
+import time
+import zipfile
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, quote, unquote, urlsplit
 
+ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 6902
 DEFAULT_USER = "rgbmocap"
 DEFAULT_MAX_UPLOAD_MB = 10240
 UPLOAD_CHUNK_SIZE = 1024 * 1024  # 1 MiB
 DOWNLOAD_CHUNK_SIZE = 1024 * 1024  # 1 MiB
+ARCHIVE_MAX_FILES = 10000
+ARCHIVE_SPOOL_MEMORY_BYTES = 16 * 1024 * 1024  # 16 MiB
+SYNC_MAX_REQUEST_BYTES = 64 * 1024
+SYNC_JOB_OUTPUT_TAIL = 4096
+SYNC_MAX_JOBS = 200
+QUEUE_MAX_FILE_BYTES = 4 * 1024 * 1024
 AUTH_REALM = "RGB MoCap Files"
 SCOPES = ("uploads", "exports", "projects")
 MUTABLE_SCOPES = frozenset({"uploads", "exports"})
+SYNC_SCOPES = frozenset({"exports", "projects"})
+SYNC_TARGETS = ("drive", "rclone")
+ARCHIVE_FORMATS = ("zip", "tar")
+SAFE_BASE_PATH_RE = re.compile(r"^/[A-Za-z0-9/_-]+$")
 INLINE_MEDIA_TYPES = frozenset(
     {
         "video/mp4",
@@ -77,6 +94,8 @@ mimetypes.add_type("video/webm", ".webm")
 mimetypes.add_type("video/x-matroska", ".mkv")
 mimetypes.add_type("image/webp", ".webp")
 mimetypes.add_type("model/gltf-binary", ".glb")
+mimetypes.add_type("application/x-tar", ".tar")
+mimetypes.add_type("application/zip", ".zip")
 
 
 def default_data_root() -> Path:
@@ -129,6 +148,143 @@ def validate_kiosk_url(url: str | None) -> str | None:
             "Invalid --kiosk-url: only http:// and https:// URLs with a host are allowed."
         )
     return cleaned
+
+
+def normalize_base_path(raw: str | None) -> str:
+    """Validate and normalize a URL base path prefix (e.g. ``/_files``).
+
+    Returns ``""`` for empty/root prefixes, strips trailing slashes, and raises
+    ``ValueError`` on unsafe characters, ``..``, or ``//``.
+    """
+    if raw is None:
+        return ""
+    cleaned = raw.strip()
+    if not cleaned or cleaned == "/":
+        return ""
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in cleaned):
+        raise ValueError("Invalid base path: contains control characters.")
+    if not cleaned.startswith("/"):
+        raise ValueError("Invalid base path: must start with '/'.")
+    if ".." in cleaned or "//" in cleaned:
+        raise ValueError("Invalid base path: must not contain '..' or '//'.")
+    if not SAFE_BASE_PATH_RE.fullmatch(cleaned):
+        raise ValueError(
+            "Invalid base path: only ASCII letters, digits, '/', '_', and '-' are allowed."
+        )
+    return cleaned.rstrip("/")
+
+
+def resolve_forwarded_base_path(header_value: str | None, fallback: str = "") -> str:
+    """Return validated ``X-Forwarded-Prefix`` or ``fallback`` when absent/invalid."""
+    if not header_value:
+        return fallback
+    first = header_value.split(",", 1)[0].strip()
+    if not first:
+        return fallback
+    try:
+        return normalize_base_path(first)
+    except ValueError:
+        return fallback
+
+
+def _validate_rclone_remote(remote: str | None) -> str | None:
+    if remote is None:
+        return None
+    cleaned = remote.strip()
+    if not cleaned:
+        return None
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in cleaned):
+        raise ValueError("Invalid --rclone-remote: contains control characters.")
+    if cleaned.startswith("-"):
+        raise ValueError("Invalid --rclone-remote: must not start with '-'.")
+    return cleaned
+
+
+def _open_regular_nofollow(path: Path) -> int:
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    fd = os.open(path, flags)
+    st = os.fstat(fd)
+    if not stat.S_ISREG(st.st_mode):
+        os.close(fd)
+        raise PermissionError("Archive member is not a regular file.")
+    return fd
+
+
+def _collect_archive_entries(
+    target_dir: Path,
+    root_resolved: Path,
+    scope: str,
+    *,
+    max_files: int = ARCHIVE_MAX_FILES,
+) -> tuple[list[tuple[Path, str, os.stat_result]], list[str]]:
+    """Safely walk ``target_dir`` without following symlinks.
+
+    Returns ``(files, empty_dirs)`` where ``files`` contains
+    ``(resolved_file_path, arcname, lstat_result)`` and ``empty_dirs`` lists
+    archive-relative POSIX paths for empty non-symlink directories.
+    Raises ``OverflowError`` if more than ``max_files`` regular files exist.
+    """
+    target_resolved = target_dir.resolve(strict=True)
+    top_name = target_resolved.name
+    files: list[tuple[Path, str, os.stat_result]] = []
+    empty_dirs: list[str] = []
+
+    for dirpath, dirnames, filenames in os.walk(target_resolved, followlinks=False):
+        dp = Path(dirpath)
+        rel_dir = dp.relative_to(target_resolved)
+        kept_dirs: list[str] = []
+        for dname in sorted(dirnames):
+            if scope == "uploads" and dname.lower().startswith(".partial."):
+                continue
+            dpath = dp / dname
+            try:
+                dst = os.lstat(dpath)
+            except OSError:
+                continue
+            if stat.S_ISLNK(dst.st_mode) or not stat.S_ISDIR(dst.st_mode):
+                continue
+            try:
+                d_resolved = dpath.resolve(strict=True)
+            except OSError:
+                continue
+            if not d_resolved.is_relative_to(root_resolved) or not d_resolved.is_relative_to(
+                target_resolved
+            ):
+                continue
+            kept_dirs.append(dname)
+        dirnames[:] = kept_dirs
+
+        dir_file_count = 0
+        for fname in sorted(filenames):
+            if scope == "uploads" and fname.lower().startswith(".partial."):
+                continue
+            fpath = dp / fname
+            try:
+                fst = os.lstat(fpath)
+            except OSError:
+                continue
+            if stat.S_ISLNK(fst.st_mode) or not stat.S_ISREG(fst.st_mode):
+                continue
+            try:
+                f_resolved = fpath.resolve(strict=True)
+            except OSError:
+                continue
+            if not f_resolved.is_relative_to(root_resolved) or not f_resolved.is_relative_to(
+                target_resolved
+            ):
+                continue
+            rel_file = fpath.relative_to(target_resolved).as_posix()
+            arcname = f"{top_name}/{rel_file}"
+            files.append((f_resolved, arcname, fst))
+            dir_file_count += 1
+            if len(files) > max_files:
+                raise OverflowError(f"Directory exceeds archive file limit ({max_files} files).")
+
+        if dir_file_count == 0 and not kept_dirs:
+            arc_dir = top_name if rel_dir.parts == () else f"{top_name}/{rel_dir.as_posix()}"
+            empty_dirs.append(arc_dir)
+
+    return files, empty_dirs
 
 
 def sanitize_filename(raw_name: str) -> str:
@@ -378,8 +534,9 @@ def _build_content_disposition(filename: str, *, inline: bool) -> str:
     return f"{disposition}; filename=\"{ascii_fallback}\"; filename*=UTF-8''{utf8_encoded}"
 
 
-def _render_ui_html(kiosk_url: str | None) -> bytes:
+def _render_ui_html(kiosk_url: str | None, base_path: str = "") -> bytes:
     """Render the self-contained dark-mode HTML/CSS/JS File Bridge UI."""
+    base_path_json = json.dumps(base_path)
     back_button = ""
     if kiosk_url:
         escaped_url = html.escape(kiosk_url, quote=True)
@@ -799,6 +956,88 @@ def _render_ui_html(kiosk_url: str | None) -> bytes:
     max-height: 74vh;
     border-radius: 6px;
   }}
+  .status-panels {{
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+    gap: 14px;
+    margin-top: 16px;
+  }}
+  .panel {{
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    padding: 12px 14px;
+  }}
+  .panel-head {{
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    margin-bottom: 8px;
+  }}
+  .panel-title {{
+    font-size: 12px;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    color: var(--muted);
+    font-weight: 600;
+  }}
+  .panel-list {{
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    max-height: 220px;
+    overflow-y: auto;
+  }}
+  .panel-row {{
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 6px 8px;
+    border-radius: 6px;
+    background: var(--bg);
+    border: 1px solid var(--border);
+    font-size: 12px;
+  }}
+  .panel-row-name {{
+    font-family: var(--mono);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }}
+  .pill {{
+    font-size: 11px;
+    font-weight: 600;
+    padding: 2px 7px;
+    border-radius: 999px;
+    border: 1px solid var(--border);
+    color: var(--muted);
+    white-space: nowrap;
+  }}
+  .pill-ok {{
+    color: #9be9a8;
+    border-color: rgba(63, 185, 80, 0.4);
+    background: rgba(63, 185, 80, 0.12);
+  }}
+  .pill-run {{
+    color: #9ec5ff;
+    border-color: rgba(79, 140, 255, 0.45);
+    background: rgba(79, 140, 255, 0.14);
+  }}
+  .pill-err {{
+    color: #ffb4ae;
+    border-color: rgba(248, 81, 73, 0.45);
+    background: var(--danger-bg);
+  }}
+  .target-select {{
+    background: var(--surface-2);
+    color: var(--text);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    padding: 4px 8px;
+    font-size: 12px;
+  }}
 </style>
 </head>
 <body>
@@ -826,6 +1065,7 @@ def _render_ui_html(kiosk_url: str | None) -> bytes:
     <div id="breadcrumbs" class="breadcrumbs"></div>
     <div class="toolbar-right">
       <span id="readonlyBadge" class="readonly-badge hidden">Read-only</span>
+      <select id="syncTargetSelect" class="target-select hidden" aria-label="Cloud sync target"></select>
       <span id="rootPath" class="root-pill" title=""></span>
       <button id="refreshBtn" class="btn btn-sm" type="button">Refresh</button>
     </div>
@@ -870,6 +1110,28 @@ def _render_ui_html(kiosk_url: str | None) -> bytes:
       </tbody>
     </table>
   </div>
+
+  <div class="status-panels">
+    <section id="queuePanel" class="panel">
+      <div class="panel-head">
+        <span class="panel-title">Watch Queue</span>
+        <span id="queueSummary" class="pill">unavailable</span>
+      </div>
+      <div id="queueList" class="panel-list">
+        <div class="subtitle">No queue state found.</div>
+      </div>
+    </section>
+
+    <section id="jobsPanel" class="panel hidden">
+      <div class="panel-head">
+        <span class="panel-title">Cloud Sync Jobs</span>
+        <span id="jobsSummary" class="pill">0 jobs</span>
+      </div>
+      <div id="jobsList" class="panel-list">
+        <div class="subtitle">No sync jobs yet.</div>
+      </div>
+    </section>
+  </div>
 </div>
 
 <div id="previewModal" class="modal-backdrop hidden" role="dialog" aria-modal="true">
@@ -885,6 +1147,7 @@ def _render_ui_html(kiosk_url: str | None) -> bytes:
 <script>
 (() => {{
   "use strict";
+  const BASE_PATH = {base_path_json};
   const VIDEO_EXTS = new Set([".mp4", ".webm", ".mov"]);
   const IMAGE_EXTS = new Set([".png", ".jpg", ".jpeg", ".gif", ".webp"]);
 
@@ -893,10 +1156,12 @@ def _render_ui_html(kiosk_url: str | None) -> bytes:
     path: "",
     root: "",
     readonly: false,
+    syncTargets: [],
     xhr: null,
     queue: [],
     uploading: false,
     noticeTimer: null,
+    jobsTimer: null,
   }};
 
   const el = (id) => document.getElementById(id);
@@ -904,6 +1169,7 @@ def _render_ui_html(kiosk_url: str | None) -> bytes:
   const breadcrumbsEl = el("breadcrumbs");
   const rootPathEl = el("rootPath");
   const readonlyBadgeEl = el("readonlyBadge");
+  const syncTargetSelectEl = el("syncTargetSelect");
   const uploadZoneEl = el("uploadZone");
   const fileInputEl = el("fileInput");
   const overwriteEl = el("overwriteChk");
@@ -913,6 +1179,11 @@ def _render_ui_html(kiosk_url: str | None) -> bytes:
   const progressBytesEl = el("progressBytes");
   const progressSpeedEl = el("progressSpeed");
   const fileRowsEl = el("fileRows");
+  const queueSummaryEl = el("queueSummary");
+  const queueListEl = el("queueList");
+  const jobsPanelEl = el("jobsPanel");
+  const jobsSummaryEl = el("jobsSummary");
+  const jobsListEl = el("jobsList");
   const previewModalEl = el("previewModal");
   const previewTitleEl = el("previewTitle");
   const previewBodyEl = el("previewBody");
@@ -951,7 +1222,12 @@ def _render_ui_html(kiosk_url: str | None) -> bytes:
 
   function buildFileUrl(scope, rel, inline) {{
     const encoded = rel.split("/").map((seg) => encodeURIComponent(seg)).join("/");
-    return "/files/" + encodeURIComponent(scope) + "/" + encoded + (inline ? "?inline=1" : "");
+    return BASE_PATH + "/files/" + encodeURIComponent(scope) + "/" + encoded + (inline ? "?inline=1" : "");
+  }}
+
+  function buildArchiveUrl(scope, rel, fmt) {{
+    const qs = new URLSearchParams({{ scope, path: rel, format: fmt }});
+    return BASE_PATH + "/api/archive?" + qs.toString();
   }}
 
   function joinServerPath(root, rel) {{
@@ -986,6 +1262,157 @@ def _render_ui_html(kiosk_url: str | None) -> bytes:
       showNotice("Copied path: " + text, "ok");
     }} else {{
       showNotice("Copy failed. Server path: " + text, "error");
+    }}
+  }}
+
+  function statusPillClass(status) {{
+    if (status === "done" || status === "completed" || status === "idle") return "pill pill-ok";
+    if (status === "running" || status === "queued" || status === "pending") return "pill pill-run";
+    if (status === "failed") return "pill pill-err";
+    return "pill";
+  }}
+
+  function renderQueue(data) {{
+    queueListEl.textContent = "";
+    if (!data || !data.available) {{
+      queueSummaryEl.className = "pill";
+      queueSummaryEl.textContent = "unavailable";
+      const empty = document.createElement("div");
+      empty.className = "subtitle";
+      empty.textContent = "Watch queue state file not found.";
+      queueListEl.appendChild(empty);
+      return;
+    }}
+    const summary = data.summary || {{}};
+    const jobs = Array.isArray(data.jobs) ? data.jobs : [];
+    const text = "run " + (summary.running || 0) +
+      " \u00B7 pend " + (summary.pending || 0) +
+      " \u00B7 done " + (summary.completed || 0) +
+      " \u00B7 fail " + (summary.failed || 0);
+    queueSummaryEl.className = (summary.failed || 0) > 0 ? "pill pill-err"
+      : (summary.running || 0) > 0 ? "pill pill-run" : "pill pill-ok";
+    queueSummaryEl.textContent = text;
+    if (!jobs.length) {{
+      const empty = document.createElement("div");
+      empty.className = "subtitle";
+      empty.textContent = "Queue is idle (" + (data.status || "empty") + ").";
+      queueListEl.appendChild(empty);
+      return;
+    }}
+    jobs.slice(-8).reverse().forEach((job) => {{
+      const row = document.createElement("div");
+      row.className = "panel-row";
+      const name = document.createElement("span");
+      name.className = "panel-row-name";
+      name.textContent = job.rel_path || job.id || "?";
+      name.title = job.error || job.video || "";
+      const pill = document.createElement("span");
+      pill.className = statusPillClass(job.status);
+      pill.textContent = job.retried_low_vram ? (job.status + " (low_vram)") : (job.status || "unknown");
+      row.appendChild(name);
+      row.appendChild(pill);
+      queueListEl.appendChild(row);
+    }});
+  }}
+
+  async function loadQueue() {{
+    try {{
+      const resp = await fetch(BASE_PATH + "/api/queue", {{ cache: "no-store" }});
+      const data = await resp.json().catch(() => ({{ available: false, jobs: [] }}));
+      renderQueue(data);
+    }} catch (_) {{
+      renderQueue({{ available: false, jobs: [] }});
+    }}
+  }}
+
+  function renderJobs(data) {{
+    const targets = Array.isArray(data.targets) ? data.targets : [];
+    const jobs = Array.isArray(data.jobs) ? data.jobs : [];
+    const prevTargets = state.syncTargets.join(",");
+    state.syncTargets = targets;
+
+    syncTargetSelectEl.textContent = "";
+    targets.forEach((t) => {{
+      const opt = document.createElement("option");
+      opt.value = t;
+      opt.textContent = "Sync: " + t;
+      syncTargetSelectEl.appendChild(opt);
+    }});
+    syncTargetSelectEl.classList.toggle("hidden", targets.length < 2);
+
+    const showPanel = targets.length > 0 || jobs.length > 0;
+    jobsPanelEl.classList.toggle("hidden", !showPanel);
+    jobsSummaryEl.textContent = jobs.length + (jobs.length === 1 ? " job" : " jobs");
+    jobsListEl.textContent = "";
+    if (!jobs.length) {{
+      const empty = document.createElement("div");
+      empty.className = "subtitle";
+      empty.textContent = targets.length > 0
+        ? "No sync jobs yet. Targets: " + targets.join(", ")
+        : "Cloud sync not configured.";
+      jobsListEl.appendChild(empty);
+    }} else {{
+      jobs.slice(0, 10).forEach((job) => {{
+        const row = document.createElement("div");
+        row.className = "panel-row";
+        const name = document.createElement("span");
+        name.className = "panel-row-name";
+        name.textContent = "[" + (job.target || "?") + "] " + (job.scope || "") + "/" + (job.path || "");
+        name.title = job.error || job.stderr_tail || job.stdout_tail || "";
+        const pill = document.createElement("span");
+        pill.className = statusPillClass(job.status);
+        pill.textContent = job.status || "unknown";
+        row.appendChild(name);
+        row.appendChild(pill);
+        jobsListEl.appendChild(row);
+      }});
+    }}
+
+    if (prevTargets !== targets.join(",")) {{
+      loadDir(state.scope, state.path, true);
+    }}
+    const hasActive = jobs.some((j) => j.status === "queued" || j.status === "running");
+    if (state.jobsTimer) {{
+      clearTimeout(state.jobsTimer);
+      state.jobsTimer = null;
+    }}
+    if (hasActive) {{
+      state.jobsTimer = setTimeout(loadJobs, 2000);
+    }}
+  }}
+
+  async function loadJobs() {{
+    try {{
+      const resp = await fetch(BASE_PATH + "/api/jobs", {{ cache: "no-store" }});
+      if (!resp.ok) return;
+      const data = await resp.json().catch(() => ({{ targets: [], jobs: [] }}));
+      renderJobs(data);
+    }} catch (_) {{}}
+  }}
+
+  async function syncToCloud(entry) {{
+    if (!state.syncTargets.length) {{
+      showNotice("No cloud sync targets configured.", "error");
+      return;
+    }}
+    const target = state.syncTargets.length > 1
+      ? (syncTargetSelectEl.value || state.syncTargets[0])
+      : state.syncTargets[0];
+    try {{
+      const resp = await fetch(BASE_PATH + "/api/archive-sync", {{
+        method: "POST",
+        headers: {{ "Content-Type": "application/json" }},
+        body: JSON.stringify({{ scope: state.scope, path: entry.rel, target }}),
+      }});
+      const data = await resp.json().catch(() => ({{}}));
+      if (!resp.ok) {{
+        showNotice(data.error || ("Sync failed (HTTP " + resp.status + ")"), "error");
+        return;
+      }}
+      showNotice("Queued cloud sync (" + target + ") for " + entry.name, "ok");
+      loadJobs();
+    }} catch (err) {{
+      showNotice("Network error while starting sync: " + err.message, "error");
     }}
   }}
 
@@ -1083,7 +1510,7 @@ def _render_ui_html(kiosk_url: str | None) -> bytes:
       icon.setAttribute("aria-hidden", "true");
       nameWrap.appendChild(icon);
 
-      const fullPath = joinServerPath(state.root, entry.rel);
+      const fullPath = entry.abs_path || joinServerPath(state.root, entry.rel);
 
       if (entry.is_dir) {{
         const btn = document.createElement("button");
@@ -1125,7 +1552,21 @@ def _render_ui_html(kiosk_url: str | None) -> bytes:
       const actions = document.createElement("div");
       actions.className = "actions";
 
-      if (!entry.is_dir) {{
+      if (entry.is_dir) {{
+        const zipDl = document.createElement("a");
+        zipDl.className = "btn btn-sm";
+        zipDl.textContent = ".zip";
+        zipDl.href = buildArchiveUrl(state.scope, entry.rel, "zip");
+        zipDl.setAttribute("download", entry.name + ".zip");
+        actions.appendChild(zipDl);
+
+        const tarDl = document.createElement("a");
+        tarDl.className = "btn btn-sm";
+        tarDl.textContent = ".tar";
+        tarDl.href = buildArchiveUrl(state.scope, entry.rel, "tar");
+        tarDl.setAttribute("download", entry.name + ".tar");
+        actions.appendChild(tarDl);
+      }} else {{
         const ext = getExt(entry.name);
         if (VIDEO_EXTS.has(ext) || IMAGE_EXTS.has(ext)) {{
           const prevBtn = document.createElement("button");
@@ -1150,6 +1591,15 @@ def _render_ui_html(kiosk_url: str | None) -> bytes:
       copyBtn.addEventListener("click", () => copyText(fullPath));
       actions.appendChild(copyBtn);
 
+      if ((state.scope === "exports" || state.scope === "projects") && state.syncTargets.length > 0) {{
+        const syncBtn = document.createElement("button");
+        syncBtn.type = "button";
+        syncBtn.className = "btn btn-sm";
+        syncBtn.textContent = "Sync to Cloud";
+        syncBtn.addEventListener("click", () => syncToCloud(entry));
+        actions.appendChild(syncBtn);
+      }}
+
       if (!entry.is_dir && !state.readonly) {{
         const delBtn = document.createElement("button");
         delBtn.type = "button";
@@ -1165,7 +1615,7 @@ def _render_ui_html(kiosk_url: str | None) -> bytes:
     }}
   }}
 
-  async function loadDir(scope, relPath) {{
+  async function loadDir(scope, relPath, skipExtras = false) {{
     state.scope = scope;
     state.path = relPath || "";
     document.querySelectorAll(".tab").forEach((btn) => {{
@@ -1175,7 +1625,7 @@ def _render_ui_html(kiosk_url: str | None) -> bytes:
     renderBreadcrumbs();
     const qs = new URLSearchParams({{ scope, path: state.path }});
     try {{
-      const resp = await fetch("/api/list?" + qs.toString(), {{ cache: "no-store" }});
+      const resp = await fetch(BASE_PATH + "/api/list?" + qs.toString(), {{ cache: "no-store" }});
       const data = await resp.json().catch(() => ({{}}));
       if (!resp.ok) {{
         showNotice(data.error || ("Failed to list files (HTTP " + resp.status + ")"), "error");
@@ -1191,6 +1641,10 @@ def _render_ui_html(kiosk_url: str | None) -> bytes:
     }} catch (err) {{
       showNotice("Network error while listing files: " + err.message, "error");
     }}
+    if (!skipExtras) {{
+      loadQueue();
+      loadJobs();
+    }}
   }}
 
   async function deleteFile(entry) {{
@@ -1199,7 +1653,7 @@ def _render_ui_html(kiosk_url: str | None) -> bytes:
     }}
     const qs = new URLSearchParams({{ scope: state.scope, path: entry.rel }});
     try {{
-      const resp = await fetch("/api/file?" + qs.toString(), {{ method: "DELETE" }});
+      const resp = await fetch(BASE_PATH + "/api/file?" + qs.toString(), {{ method: "DELETE" }});
       const data = await resp.json().catch(() => ({{}}));
       if (!resp.ok) {{
         showNotice(data.error || ("Delete failed (HTTP " + resp.status + ")"), "error");
@@ -1244,7 +1698,7 @@ def _render_ui_html(kiosk_url: str | None) -> bytes:
 
     const xhr = new XMLHttpRequest();
     state.xhr = xhr;
-    xhr.open("POST", "/api/upload?" + qs.toString(), true);
+    xhr.open("POST", BASE_PATH + "/api/upload?" + qs.toString(), true);
     xhr.upload.addEventListener("progress", (ev) => {{
       const total = ev.lengthComputable ? ev.total : file.size;
       const pct = total > 0 ? Math.min(100, (ev.loaded / total) * 100) : 0;
@@ -1351,6 +1805,10 @@ class FileBridgeServer(ThreadingHTTPServer):
         max_upload_bytes: int,
         kiosk_url: str | None,
         ssl_context: ssl.SSLContext | None = None,
+        base_path: str = "",
+        sync_drive_root: str | None = None,
+        rclone_remote: str | None = None,
+        queue_state_file: Path | None = None,
     ) -> None:
         self.address_family = socket.AF_INET6 if ":" in bind_host else socket.AF_INET
         self.bind_host = bind_host
@@ -1369,8 +1827,19 @@ class FileBridgeServer(ThreadingHTTPServer):
         self.auth_pass_bytes = auth_password.encode("utf-8")
         self.max_upload_bytes = max_upload_bytes
         self.kiosk_url = kiosk_url
-        self.ui_html_bytes = _render_ui_html(kiosk_url)
+        self.base_path = base_path
+        self.sync_drive_root = sync_drive_root
+        self.rclone_remote = rclone_remote
+        self.queue_state_file = (
+            queue_state_file.resolve(strict=False)
+            if queue_state_file is not None
+            else self.data_root / "cache" / "watch_queue_state.json"
+        )
+        self.ui_html_bytes = _render_ui_html(kiosk_url, base_path=base_path)
         self.upload_lock = threading.Lock()
+        self.jobs_lock = threading.Lock()
+        self.jobs: dict[str, dict[str, Any]] = {}
+        self.jobs_seq = 0
         self.tls_enabled = ssl_context is not None
 
         super().__init__((bind_host, port), FileBridgeHandler)
@@ -1380,6 +1849,140 @@ class FileBridgeServer(ThreadingHTTPServer):
             except Exception:
                 self.server_close()
                 raise
+
+    def configured_targets(self) -> list[str]:
+        targets: list[str] = []
+        if self.sync_drive_root:
+            targets.append("drive")
+        if self.rclone_remote:
+            targets.append("rclone")
+        return targets
+
+    def start_sync_job(
+        self,
+        *,
+        scope: str,
+        rel_path: str,
+        abs_path: Path,
+        target: str,
+    ) -> dict[str, Any]:
+        if target == "drive":
+            assert self.sync_drive_root is not None
+            cmd = [
+                sys.executable,
+                str(ROOT / "tools" / "colab_sync.py"),
+                "sync-output",
+                str(abs_path),
+                "--drive-root",
+                self.sync_drive_root,
+            ]
+        elif target == "rclone":
+            assert self.rclone_remote is not None
+            cmd = ["rclone", "copy", str(abs_path), self.rclone_remote]
+        else:
+            raise ValueError(f"Unsupported sync target: {target!r}")
+
+        job_id = secrets.token_hex(8)
+        now = time.time()
+        with self.jobs_lock:
+            self.jobs_seq += 1
+            job = {
+                "job_id": job_id,
+                "seq": self.jobs_seq,
+                "status": "queued",
+                "target": target,
+                "scope": scope,
+                "path": rel_path,
+                "abs_path": str(abs_path),
+                "created_at": now,
+                "started_at": None,
+                "finished_at": None,
+                "returncode": None,
+                "stdout_tail": "",
+                "stderr_tail": "",
+                "error": None,
+            }
+            self.jobs[job_id] = job
+            self._prune_jobs_locked()
+            snapshot = {
+                "job_id": job["job_id"],
+                "status": job["status"],
+                "target": job["target"],
+                "scope": job["scope"],
+                "path": job["path"],
+            }
+
+        thread = threading.Thread(
+            target=self._run_sync_job,
+            args=(job_id, cmd),
+            daemon=True,
+        )
+        thread.start()
+        return snapshot
+
+    def _prune_jobs_locked(self) -> None:
+        if len(self.jobs) <= SYNC_MAX_JOBS:
+            return
+        finished = sorted(
+            (
+                j
+                for j in self.jobs.values()
+                if j["status"] not in ("queued", "running")
+            ),
+            key=lambda j: (j["created_at"], j["seq"]),
+        )
+        excess = len(self.jobs) - SYNC_MAX_JOBS
+        for job in finished[:excess]:
+            self.jobs.pop(job["job_id"], None)
+
+    def _run_sync_job(self, job_id: str, cmd: list[str]) -> None:
+        with self.jobs_lock:
+            job = self.jobs.get(job_id)
+            if job is None:
+                return
+            job["status"] = "running"
+            job["started_at"] = time.time()
+        try:
+            proc = subprocess.run(
+                cmd,
+                capture_output=True,
+                text=True,
+                check=False,
+                shell=False,
+                errors="replace",
+            )
+            stdout_tail = (proc.stdout or "")[-SYNC_JOB_OUTPUT_TAIL:]
+            stderr_tail = (proc.stderr or "")[-SYNC_JOB_OUTPUT_TAIL:]
+            rc = int(proc.returncode)
+            status = "done" if rc == 0 else "failed"
+            err = None if rc == 0 else f"Command exited with status {rc}"
+        except OSError as exc:
+            stdout_tail = ""
+            stderr_tail = str(exc)[-SYNC_JOB_OUTPUT_TAIL:]
+            rc = None
+            status = "failed"
+            err = f"Failed to run sync command: {exc}"
+        with self.jobs_lock:
+            job = self.jobs.get(job_id)
+            if job is not None:
+                job["status"] = status
+                job["returncode"] = rc
+                job["stdout_tail"] = stdout_tail
+                job["stderr_tail"] = stderr_tail
+                job["error"] = err
+                job["finished_at"] = time.time()
+
+    def list_jobs(self) -> list[dict[str, Any]]:
+        with self.jobs_lock:
+            ordered = sorted(
+                self.jobs.values(),
+                key=lambda j: (j["created_at"], j["seq"]),
+                reverse=True,
+            )
+            return [
+                {k: v for k, v in job.items() if k != "seq"}
+                for job in ordered
+            ]
 
     def server_bind(self) -> None:
         # Skip reverse DNS lookup (socket.getfqdn) that HTTPServer normally runs.
@@ -1541,7 +2144,15 @@ class FileBridgeHandler(BaseHTTPRequestHandler):
             return
 
         if raw_path == "/":
-            body = self.server.ui_html_bytes
+            effective_base = resolve_forwarded_base_path(
+                self.headers.get("X-Forwarded-Prefix"),
+                fallback=self.server.base_path,
+            )
+            body = (
+                self.server.ui_html_bytes
+                if effective_base == self.server.base_path
+                else _render_ui_html(self.server.kiosk_url, base_path=effective_base)
+            )
             self.send_response(HTTPStatus.OK)
             self.send_header("Content-Type", "text/html; charset=utf-8")
             self.send_header("Content-Length", str(len(body)))
@@ -1554,6 +2165,18 @@ class FileBridgeHandler(BaseHTTPRequestHandler):
 
         if raw_path == "/api/list":
             self._handle_list(parsed.query, head_only=head_only)
+            return
+
+        if raw_path == "/api/archive":
+            self._handle_archive(parsed.query, head_only=head_only)
+            return
+
+        if raw_path == "/api/jobs":
+            self._handle_jobs(head_only=head_only)
+            return
+
+        if raw_path == "/api/queue":
+            self._handle_queue(head_only=head_only)
             return
 
         if raw_path.startswith("/files/"):
@@ -1657,6 +2280,7 @@ class FileBridgeHandler(BaseHTTPRequestHandler):
                         {
                             "name": name,
                             "rel": entry_rel,
+                            "abs_path": str(resolved_entry),
                             "is_dir": is_dir,
                             "size": 0 if is_dir else int(st.st_size),
                             "mtime": float(st.st_mtime),
@@ -1684,10 +2308,266 @@ class FileBridgeHandler(BaseHTTPRequestHandler):
             head_only=head_only,
         )
 
+    def _handle_archive(self, query: str, *, head_only: bool) -> None:
+        qs = parse_qs(query, keep_blank_values=True)
+        scopes = qs.get("scope", [])
+        if len(scopes) != 1 or scopes[0] not in SCOPES:
+            self._send_error_json(
+                HTTPStatus.BAD_REQUEST,
+                "Invalid or missing scope; expected uploads, exports, or projects.",
+                head_only=head_only,
+                log_path="/api/archive",
+            )
+            return
+        scope = scopes[0]
+
+        paths = qs.get("path", [])
+        if len(paths) != 1:
+            self._send_error_json(
+                HTTPStatus.BAD_REQUEST,
+                "Missing or ambiguous 'path' query parameter.",
+                head_only=head_only,
+                log_path="/api/archive",
+            )
+            return
+
+        fmt = qs.get("format", ["zip"])[0].strip().lower()
+        if fmt not in ARCHIVE_FORMATS:
+            self._send_error_json(
+                HTTPStatus.BAD_REQUEST,
+                "Invalid archive format; expected 'zip' or 'tar'.",
+                head_only=head_only,
+                log_path="/api/archive",
+            )
+            return
+
+        scope_root = self.server.scopes[scope]
+        root_resolved = scope_root.resolve(strict=False)
+        try:
+            target, norm_rel = resolve_scoped_path(root_resolved, paths[0], allow_empty=False)
+        except PermissionError as exc:
+            self._send_error_json(
+                HTTPStatus.FORBIDDEN,
+                str(exc),
+                head_only=head_only,
+                log_path="/api/archive",
+            )
+            return
+        except ValueError as exc:
+            self._send_error_json(
+                HTTPStatus.BAD_REQUEST,
+                str(exc),
+                head_only=head_only,
+                log_path="/api/archive",
+            )
+            return
+
+        if not target.exists():
+            self._send_error_json(
+                HTTPStatus.NOT_FOUND,
+                "Directory not found.",
+                head_only=head_only,
+                log_path="/api/archive",
+            )
+            return
+        if not target.is_dir():
+            self._send_error_json(
+                HTTPStatus.BAD_REQUEST,
+                "Requested path is not a directory.",
+                head_only=head_only,
+                log_path="/api/archive",
+            )
+            return
+
+        try:
+            files, empty_dirs = _collect_archive_entries(target, root_resolved, scope)
+        except OverflowError as exc:
+            self._send_error_json(
+                HTTPStatus.REQUEST_ENTITY_TOO_LARGE,
+                str(exc),
+                head_only=head_only,
+                log_path="/api/archive",
+            )
+            return
+        except OSError as exc:
+            self._send_error_json(
+                HTTPStatus.INTERNAL_SERVER_ERROR,
+                f"Failed to scan directory: {exc.strerror or exc}",
+                head_only=head_only,
+                log_path="/api/archive",
+            )
+            return
+
+        archive_name = f"{Path(norm_rel).name}.{fmt}"
+        content_type = "application/zip" if fmt == "zip" else "application/x-tar"
+        disposition = _build_content_disposition(archive_name, inline=False)
+
+        if fmt == "tar":
+            self.send_response(HTTPStatus.OK)
+            self.send_header("Content-Type", content_type)
+            self.send_header("Content-Disposition", disposition)
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Connection", "close")
+            self._send_security_headers()
+            self.end_headers()
+            self.close_connection = True
+            if head_only:
+                return
+            with tarfile.open(fileobj=self.wfile, mode="w|", format=tarfile.PAX_FORMAT) as tf:
+                for arc_dir in empty_dirs:
+                    tinfo = tarfile.TarInfo(name=arc_dir)
+                    tinfo.type = tarfile.DIRTYPE
+                    tinfo.mode = 0o755
+                    tf.addfile(tinfo)
+                for file_path, arcname, st in files:
+                    try:
+                        fd = _open_regular_nofollow(file_path)
+                    except (OSError, PermissionError):
+                        continue
+                    with os.fdopen(fd, "rb") as fh:
+                        fst = os.fstat(fh.fileno())
+                        tinfo = tarfile.TarInfo(name=arcname)
+                        tinfo.size = int(fst.st_size)
+                        tinfo.mtime = int(fst.st_mtime)
+                        tinfo.mode = stat.S_IMODE(fst.st_mode) or 0o644
+                        tf.addfile(tinfo, fileobj=fh)
+            return
+
+        if head_only:
+            self.send_response(HTTPStatus.OK)
+            self.send_header("Content-Type", content_type)
+            self.send_header("Content-Disposition", disposition)
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Connection", "close")
+            self._send_security_headers()
+            self.end_headers()
+            self.close_connection = True
+            return
+
+        with tempfile.SpooledTemporaryFile(max_size=ARCHIVE_SPOOL_MEMORY_BYTES) as spool:
+            with zipfile.ZipFile(
+                spool,
+                mode="w",
+                compression=zipfile.ZIP_DEFLATED,
+                allowZip64=True,
+            ) as zf:
+                for arc_dir in empty_dirs:
+                    zinfo = zipfile.ZipInfo(arc_dir.rstrip("/") + "/")
+                    zf.writestr(zinfo, b"")
+                for file_path, arcname, _st in files:
+                    try:
+                        fd = _open_regular_nofollow(file_path)
+                    except (OSError, PermissionError):
+                        continue
+                    with os.fdopen(fd, "rb") as fh:
+                        fst = os.fstat(fh.fileno())
+                        dt = time.localtime(fst.st_mtime)
+                        date_time = (
+                            max(1980, dt.tm_year),
+                            dt.tm_mon,
+                            dt.tm_mday,
+                            dt.tm_hour,
+                            dt.tm_min,
+                            dt.tm_sec,
+                        )
+                        zinfo = zipfile.ZipInfo(filename=arcname, date_time=date_time)
+                        zinfo.compress_type = zipfile.ZIP_DEFLATED
+                        with zf.open(zinfo, "w") as dest:
+                            while True:
+                                chunk = fh.read(DOWNLOAD_CHUNK_SIZE)
+                                if not chunk:
+                                    break
+                                dest.write(chunk)
+            spool.seek(0, os.SEEK_END)
+            total_size = spool.tell()
+            spool.seek(0)
+
+            self.send_response(HTTPStatus.OK)
+            self.send_header("Content-Type", content_type)
+            self.send_header("Content-Length", str(total_size))
+            self.send_header("Content-Disposition", disposition)
+            self.send_header("Cache-Control", "no-store")
+            self._send_security_headers()
+            self.end_headers()
+            while True:
+                chunk = spool.read(DOWNLOAD_CHUNK_SIZE)
+                if not chunk:
+                    break
+                self.wfile.write(chunk)
+
+    def _handle_jobs(self, *, head_only: bool) -> None:
+        self._send_json(
+            HTTPStatus.OK,
+            {
+                "targets": self.server.configured_targets(),
+                "jobs": self.server.list_jobs(),
+            },
+            head_only=head_only,
+        )
+
+    def _handle_queue(self, *, head_only: bool) -> None:
+        qpath = self.server.queue_state_file
+        try:
+            st = qpath.stat()
+            if not stat.S_ISREG(st.st_mode) or st.st_size > QUEUE_MAX_FILE_BYTES:
+                self._send_json(
+                    HTTPStatus.OK,
+                    {"available": False, "jobs": []},
+                    head_only=head_only,
+                )
+                return
+            data = json.loads(qpath.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError, UnicodeDecodeError):
+            self._send_json(
+                HTTPStatus.OK,
+                {"available": False, "jobs": []},
+                head_only=head_only,
+            )
+            return
+
+        if not isinstance(data, dict):
+            self._send_json(
+                HTTPStatus.OK,
+                {"available": False, "jobs": []},
+                head_only=head_only,
+            )
+            return
+
+        raw_jobs = data.get("jobs", [])
+        if isinstance(raw_jobs, list):
+            jobs = [j for j in raw_jobs if isinstance(j, dict)]
+        elif isinstance(raw_jobs, dict):
+            jobs = [v for v in raw_jobs.values() if isinstance(v, dict)]
+        else:
+            jobs = []
+
+        summary = data.get("summary")
+        if not isinstance(summary, dict):
+            counts = {"pending": 0, "running": 0, "completed": 0, "failed": 0}
+            for job in jobs:
+                status = str(job.get("status", ""))
+                if status in counts:
+                    counts[status] += 1
+            summary = counts
+
+        payload: dict[str, Any] = {
+            "available": True,
+            "status": data.get("status", "unknown"),
+            "updated_at": data.get("updated_at"),
+            "model": data.get("model"),
+            "resource_mode": data.get("resource_mode"),
+            "summary": summary,
+            "jobs": jobs,
+        }
+        self._send_json(HTTPStatus.OK, payload, head_only=head_only)
+
     def _handle_post(self) -> None:
         parsed = urlsplit(self.path)
         raw_path = parsed.path
         if not self._check_auth(raw_path):
+            return
+        if raw_path == "/api/archive-sync":
+            self._handle_archive_sync()
             return
         if raw_path != "/api/upload":
             self._send_error_json(HTTPStatus.NOT_FOUND, "Not found.", log_path=raw_path)
@@ -1710,6 +2590,142 @@ class FileBridgeHandler(BaseHTTPRequestHandler):
             )
             return
         self._handle_upload(names[0], qs)
+
+    def _handle_archive_sync(self) -> None:
+        cl_values = self.headers.get_all("Content-Length")
+        if not cl_values:
+            self._send_error_json(
+                HTTPStatus.LENGTH_REQUIRED,
+                "Content-Length header is required.",
+                log_path="/api/archive-sync",
+            )
+            return
+        cleaned_cls = [v.strip() for v in cl_values]
+        if len(set(cleaned_cls)) != 1 or not (
+            cleaned_cls[0].isascii() and cleaned_cls[0].isdigit()
+        ):
+            self._send_error_json(
+                HTTPStatus.BAD_REQUEST,
+                "Invalid Content-Length header.",
+                log_path="/api/archive-sync",
+            )
+            return
+        content_length = int(cleaned_cls[0])
+        if content_length > SYNC_MAX_REQUEST_BYTES:
+            self._send_error_json(
+                HTTPStatus.REQUEST_ENTITY_TOO_LARGE,
+                "Request body exceeds maximum allowed size.",
+                log_path="/api/archive-sync",
+            )
+            return
+        raw_body = self.rfile.read(content_length) if content_length > 0 else b""
+        if len(raw_body) != content_length:
+            self._send_error_json(
+                HTTPStatus.BAD_REQUEST,
+                "Incomplete request body.",
+                log_path="/api/archive-sync",
+            )
+            return
+        try:
+            payload = json.loads(raw_body.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            self._send_error_json(
+                HTTPStatus.BAD_REQUEST,
+                "Request body must be valid JSON.",
+                log_path="/api/archive-sync",
+            )
+            return
+        if not isinstance(payload, dict):
+            self._send_error_json(
+                HTTPStatus.BAD_REQUEST,
+                "JSON body must be an object.",
+                log_path="/api/archive-sync",
+            )
+            return
+
+        configured = self.server.configured_targets()
+        target = payload.get("target")
+        if target is not None:
+            if not isinstance(target, str) or target not in SYNC_TARGETS:
+                self._send_error_json(
+                    HTTPStatus.BAD_REQUEST,
+                    "Invalid 'target'; expected 'drive' or 'rclone'.",
+                    log_path="/api/archive-sync",
+                )
+                return
+            if target not in configured:
+                self._send_error_json(
+                    HTTPStatus.NOT_IMPLEMENTED,
+                    f"Cloud sync target '{target}' is not configured.",
+                    log_path="/api/archive-sync",
+                )
+                return
+        else:
+            if not configured:
+                self._send_error_json(
+                    HTTPStatus.NOT_IMPLEMENTED,
+                    "No cloud sync targets are configured.",
+                    log_path="/api/archive-sync",
+                )
+                return
+            self._send_error_json(
+                HTTPStatus.BAD_REQUEST,
+                "Missing 'target'; expected 'drive' or 'rclone'.",
+                log_path="/api/archive-sync",
+            )
+            return
+
+        scope = payload.get("scope")
+        if scope == "uploads":
+            self._send_error_json(
+                HTTPStatus.FORBIDDEN,
+                "Cloud sync is only permitted for 'exports' and 'projects' scopes.",
+                log_path="/api/archive-sync",
+            )
+            return
+        if not isinstance(scope, str) or scope not in SYNC_SCOPES:
+            self._send_error_json(
+                HTTPStatus.BAD_REQUEST,
+                "Invalid or missing 'scope'; expected 'exports' or 'projects'.",
+                log_path="/api/archive-sync",
+            )
+            return
+
+        rel_path = payload.get("path")
+        scope_root = self.server.scopes[scope]
+        root_resolved = scope_root.resolve(strict=False)
+        try:
+            abs_path, norm_rel = resolve_scoped_path(root_resolved, rel_path, allow_empty=False)
+        except PermissionError as exc:
+            self._send_error_json(
+                HTTPStatus.FORBIDDEN,
+                str(exc),
+                log_path="/api/archive-sync",
+            )
+            return
+        except ValueError as exc:
+            self._send_error_json(
+                HTTPStatus.BAD_REQUEST,
+                str(exc),
+                log_path="/api/archive-sync",
+            )
+            return
+
+        if not abs_path.exists():
+            self._send_error_json(
+                HTTPStatus.NOT_FOUND,
+                "Target path not found.",
+                log_path="/api/archive-sync",
+            )
+            return
+
+        snapshot = self.server.start_sync_job(
+            scope=scope,
+            rel_path=norm_rel,
+            abs_path=abs_path,
+            target=target,
+        )
+        self._send_json(HTTPStatus.ACCEPTED, snapshot, log_path="/api/archive-sync")
 
     def _handle_put(self) -> None:
         parsed = urlsplit(self.path)
@@ -2108,6 +3124,10 @@ def make_server(
     key: str | os.PathLike[str] | None = None,
     max_upload_bytes: int = DEFAULT_MAX_UPLOAD_MB * 1024 * 1024,
     kiosk_url: str | None = None,
+    base_path: str = "",
+    sync_drive_root: str | os.PathLike[str] | None = None,
+    rclone_remote: str | None = None,
+    queue_state_file: str | os.PathLike[str] | None = None,
 ) -> FileBridgeServer:
     """Validate configuration and construct a ``FileBridgeServer`` instance."""
     bind_host = host.strip().strip("[]")
@@ -2174,6 +3194,20 @@ def make_server(
         ssl_context.load_cert_chain(certfile=str(cert_path), keyfile=str(key_path))
 
     validated_kiosk_url = validate_kiosk_url(kiosk_url)
+    validated_base_path = normalize_base_path(base_path)
+    validated_rclone_remote = _validate_rclone_remote(rclone_remote)
+    resolved_drive_root: str | None = None
+    if sync_drive_root is not None:
+        raw_drive = str(sync_drive_root).strip()
+        if raw_drive:
+            if any(ord(ch) < 32 or ord(ch) == 127 for ch in raw_drive):
+                raise ValueError("Invalid --sync-drive-root: contains control characters.")
+            resolved_drive_root = str(Path(raw_drive).expanduser().resolve(strict=False))
+    resolved_queue_file = (
+        Path(queue_state_file).expanduser()
+        if queue_state_file is not None and str(queue_state_file).strip()
+        else None
+    )
     root_path = Path(data_root) if data_root is not None else default_data_root()
 
     return FileBridgeServer(
@@ -2186,6 +3220,10 @@ def make_server(
         max_upload_bytes=max_upload_bytes,
         kiosk_url=validated_kiosk_url,
         ssl_context=ssl_context,
+        base_path=validated_base_path,
+        sync_drive_root=resolved_drive_root,
+        rclone_remote=validated_rclone_remote,
+        queue_state_file=resolved_queue_file,
     )
 
 
@@ -2246,6 +3284,29 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="Optional http:// or https:// URL for the 'Back to RGB MoCap' button.",
     )
+    parser.add_argument(
+        "--base-path",
+        default="",
+        help="Optional reverse-proxy URL base path prefix (e.g. '/_files').",
+    )
+    parser.add_argument(
+        "--sync-drive-root",
+        default=os.environ.get("WEB_SYNC_DRIVE_ROOT") or None,
+        help="Optional Google Drive root path for POST /api/archive-sync target='drive' "
+        "(default: $WEB_SYNC_DRIVE_ROOT).",
+    )
+    parser.add_argument(
+        "--rclone-remote",
+        default=os.environ.get("WEB_RCLONE_REMOTE") or None,
+        help="Optional rclone remote destination for POST /api/archive-sync target='rclone' "
+        "(default: $WEB_RCLONE_REMOTE).",
+    )
+    parser.add_argument(
+        "--queue-state-file",
+        default=None,
+        help="Path to watch queue state JSON file "
+        "(default: <data-root>/cache/watch_queue_state.json).",
+    )
     return parser
 
 
@@ -2268,6 +3329,10 @@ def main(argv: list[str] | None = None) -> int:
             key=args.key,
             max_upload_bytes=args.max_upload_mb * 1024 * 1024,
             kiosk_url=args.kiosk_url,
+            base_path=args.base_path,
+            sync_drive_root=args.sync_drive_root,
+            rclone_remote=args.rclone_remote,
+            queue_state_file=args.queue_state_file,
         )
     except (ValueError, OSError, ssl.SSLError) as exc:
         sys.stderr.write(f"error: {exc}\n")
