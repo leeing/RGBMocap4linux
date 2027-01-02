@@ -35,7 +35,7 @@ def workflow_catalog():
             keys.update(STAGE_REQUIREMENTS['flow_camera'])
         if key == 'flowhmr':
             keys.update(('flow_vggt_commercial', 'gemx_soma_neutral', 'gemx_soma_rig', 'flow_metadata', *MODEL_KEYS, *MOSE3_KEYS))
-        if key != 'vidihand2':
+        if key not in ('vidihand2', 'sambody4d'):
             from .rife_video import MODEL_KEY
             keys.add(MODEL_KEY)
         catalog[key] = keys

@@ -16,6 +16,8 @@ class FaceWorkspace:
         return root if (root/'input.mp4').is_file() else None
 
     def face_job(self):
+        if hasattr(self, 'selected_face_backend') and self.selected_face_backend().startswith('gnm_'):
+            return self.gnm_face_job()
         root = self.face_project()
         if root is None:
             return None
@@ -191,7 +193,7 @@ class FaceWorkspace:
             return
         if (self.jobs or self.failed or self.cancelled or not self.track_face.isChecked()
                 or not self._batch_has_motion or self.current_stage not in
-                ('export','flow_export','gemx_reconstruct','mamma_publish','prompthmr_publish')):
+                ('export','flow_export','gemx_reconstruct','mamma_publish','prompthmr_publish','sambody4d_reconstruct')):
             return
         try:
             job=self.face_job()

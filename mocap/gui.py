@@ -59,6 +59,8 @@ from .project_workspace_ui import ModelWorkspace
 STAGES.update(mamma_prepare='Prepare Multi-view Videos',mamma_masks='MAMMA Person Masks',mamma_landmarks='MAMMA Surface Landmarks',mamma_camera='MAMMA Cameras',mamma_fit='MAMMA 3D Fit',mamma_publish='MAMMA Motion Correction and Preview')
 STAGES.update(prompthmr_prepare='Prepare PromptHMR Video',prompthmr_track='PromptHMR People and Masks',prompthmr_pose='PromptHMR Camera, Keypoints and Motion',prompthmr_world='PromptHMR Shared World and Post-optimization',prompthmr_publish='PromptHMR Motion Correction and Preview')
 from .gemx_ui import GemXWorkspace
+from .sambody4d_ui import SAMBody4DWorkspace
+from .gnm_ui import GNMFaceWorkspace
 from .flow_soma.ui import FlowBodyWorkspace
 STAGES['flow_soma']='FlowHMR SOMA-X'
 from .first_person.workspace import FirstPersonWorkspace
@@ -68,8 +70,9 @@ STAGES.update(flow_vidihand_camera='Estimate First-Person Camera',vidihand_track
               vidihand_arms='Estimate First-Person Arms')
 STAGES['gemx_reconstruct']='Reconstruct Native SOMA / GEM-X'
 STAGES['gemx_correct']='Motion Correction / GEM-X'
+STAGES['sambody4d_reconstruct']='Reconstruct 4D Mesh / SAM-Body4D'
 STAGES['save_project']='Save Project As'
-STAGES.update(people='Find People',sam31_people='Find People with SAM 3.1',person='Prepare Person Motion',face_track='Track Face')
+STAGES.update(people='Find People',sam31_people='Find People with SAM 3.1',person='Prepare Person Motion',face_track='Track Face',gnm_face_track='Track Face / GNM Head')
 STAGES.update(flow_camera='Estimate Scene Camera / VGGT-Omega', flow_features='Extract Body and Hand Features / SAM', flowhmr='Reconstruct Motion / FlowHMR', flow_export='Prepare FlowHMR Preview and FBX', import_model='Import Model')
 STAGES.update(exmr_preprocess='ExMR Body, Hand and Foot Keypoints',exmr_features='ExMR Body and Hand Features',exmr='Reconstruct Motion / ExMR')
 
@@ -329,6 +332,9 @@ class ModelsDialog(QDialog):
                 'The separate ViDiHand2 runtime can also use existing checkpoints in its own folder.')
             note.setWordWrap(True)
             self.workflow_panel.addWidget(note)
+        elif key == 'sambody4d':
+            from .sambody4d_ui import sambody4d_runtime_panel
+            self.workflow_panel.addWidget(sambody4d_runtime_panel(self))
         from .sam31_runtime import SUPPORTED
         if key in SUPPORTED:
             note = QLabel('SAM 3.1 is optional. Run Setup_SAM31.cmd with RGB MoCap closed before using it.')
@@ -665,7 +671,7 @@ from .preview_export_ui import PreviewExportWorkspace
 from .object_tracking_ui import ObjectWorkspace
 
 
-class MainWindow(FlowBodyWorkspace,FirstPersonWorkspace,PreviewExportWorkspace,GemXWorkspace,PromptHMRWorkspace,MammaWorkspace,CharacterWorkspace,ModelWorkspace,ProjectSaving,PeopleWorkspace,ObjectWorkspace,StreamWorkspace,FaceWorkspace,QMainWindow):
+class MainWindow(SAMBody4DWorkspace,GNMFaceWorkspace,FlowBodyWorkspace,FirstPersonWorkspace,PreviewExportWorkspace,GemXWorkspace,PromptHMRWorkspace,MammaWorkspace,CharacterWorkspace,ModelWorkspace,ProjectSaving,PeopleWorkspace,ObjectWorkspace,StreamWorkspace,FaceWorkspace,QMainWindow):
     def __init__(self, video: Path | None = None):
         super().__init__()
         self.setWindowTitle("RGB MoCap | Motion Workspace")
@@ -808,22 +814,28 @@ class MainWindow(FlowBodyWorkspace,FirstPersonWorkspace,PreviewExportWorkspace,G
             required.discard('flow_vggt')
             required.add('flow_vggt_commercial' if self.flow_camera_model.currentData() == 'vggt_commercial' else 'flow_vggt')
         unavailable = [BY_KEY[key] for key in sorted(required) if not ready(BY_KEY[key])]
-        count = len(required) - len(unavailable)
-        scope = "managed files" if tool.key == "vidihand2" else "required files"
-        text = f"{tool.label} {scope} ready: {count}/{len(required)}"
-        if unavailable:
-            if tool.key == "vidihand2":
-                if any(model.key == 'flow_vggt' for model in unavailable):
-                    text += "\nAutomatic / Moving requires VGGT-Omega."
-                if any(model.key != 'flow_vggt' for model in unavailable):
-                    text += "\nExisting ViDiHand2 runtime checkpoints can also be used."
-                text += "\nOpen Model Manager to download or import."
-            else:
-                noun = "model" if len(unavailable) == 1 else "models"
-                text += f"\nWarning: {len(unavailable)} required {noun} missing.\nOpen Model Manager to download or import."
-        set_appearance_style(self.readiness, "color:#ffb45c; font-weight:600;" if unavailable else "")
-        self.readiness.setToolTip(tooltip_text("Missing required models:\n" + "\n".join(model.name for model in unavailable) if unavailable else ""))
-        self.readiness.setText(text)
+        if tool.key == 'sambody4d':
+            text, is_warn, tip = self.sambody4d_readiness_text()
+            set_appearance_style(self.readiness, "color:#ffb45c; font-weight:600;" if is_warn else "")
+            self.readiness.setToolTip(tooltip_text(tip))
+            self.readiness.setText(text)
+        else:
+            count = len(required) - len(unavailable)
+            scope = "managed files" if tool.key == "vidihand2" else "required files"
+            text = f"{tool.label} {scope} ready: {count}/{len(required)}"
+            if unavailable:
+                if tool.key == "vidihand2":
+                    if any(model.key == 'flow_vggt' for model in unavailable):
+                        text += "\nAutomatic / Moving requires VGGT-Omega."
+                    if any(model.key != 'flow_vggt' for model in unavailable):
+                        text += "\nExisting ViDiHand2 runtime checkpoints can also be used."
+                    text += "\nOpen Model Manager to download or import."
+                else:
+                    noun = "model" if len(unavailable) == 1 else "models"
+                    text += f"\nWarning: {len(unavailable)} required {noun} missing.\nOpen Model Manager to download or import."
+            set_appearance_style(self.readiness, "color:#ffb45c; font-weight:600;" if unavailable else "")
+            self.readiness.setToolTip(tooltip_text("Missing required models:\n" + "\n".join(model.name for model in unavailable) if unavailable else ""))
+            self.readiness.setText(text)
         for button in (self.models_button, self.analyze_button, self.run_button):
             button.setEnabled(not self.busy)
         self.cancel_button.setEnabled(self.busy)
@@ -838,6 +850,7 @@ class MainWindow(FlowBodyWorkspace,FirstPersonWorkspace,PreviewExportWorkspace,G
         self.auto_floor.setEnabled(not self.busy and flat)
         self.floor_height.setEnabled(not self.busy and flat and not self.auto_floor.isChecked())
         self.correction_button.setEnabled(not self.busy and not self.contact_saving and self.project is not None and
+            tool.key != 'sambody4d' and
             (result_is_current(self.project, 'initial') if tool.key=='gemx' else
              (self.project/RESULTS[base_result(self.active_result)][0]).exists()))
         self.slider.trim_enabled = not self.busy and self.info is not None
@@ -884,6 +897,8 @@ class MainWindow(FlowBodyWorkspace,FirstPersonWorkspace,PreviewExportWorkspace,G
         self.sync_mamma_controls()
         self.sync_prompthmr_controls()
         self.sync_gemx_controls()
+        self.sync_sambody4d_controls()
+        self.sync_gnm_face_controls()
         self.sync_first_person_controls()
         if hasattr(self,'camera_tools'):self.camera_tools.sync()
         self.sync_flow_models()
@@ -1596,6 +1611,7 @@ class MainWindow(FlowBodyWorkspace,FirstPersonWorkspace,PreviewExportWorkspace,G
         if tool.key=='mamma':return self.run_mamma()
         if tool.key=='prompthmr':return self.run_prompthmr()
         if tool.key=='gemx':return self.run_gemx()
+        if tool.key=='sambody4d':return self.run_sambody4d_gui()
         if tool.key=='vidihand2':return self.run_first_person()
         if tool.key=='exmr' and self.people_root is not None:
             from .storage import atomic_json
@@ -1947,7 +1963,7 @@ class MainWindow(FlowBodyWorkspace,FirstPersonWorkspace,PreviewExportWorkspace,G
             completion_message=self.status.text()
             self.finish_people_jobs()
             if self.failed or self.cancelled:self.status.setText(completion_message)
-            if self.current_stage == 'face_track' and (self.failed or self.cancelled):
+            if self.current_stage in ('face_track', 'gnm_face_track') and (self.failed or self.cancelled):
                 self.restore_face_options(self.saved_face_options())
                 self.update_face_overlay(refresh=True)
             if not self.failed and not self.cancelled:
@@ -1982,7 +1998,7 @@ class MainWindow(FlowBodyWorkspace,FirstPersonWorkspace,PreviewExportWorkspace,G
                      'flow_camera', 'flow_features', 'flowhmr',
                      'exmr_preprocess', 'exmr_features', 'exmr'}:
             self._batch_has_motion = True
-        if stage.startswith(('mamma_','prompthmr_')) or stage in ('flow_batch','exmr_batch','gvhmr_batch','gemx_reconstruct'):self._batch_has_motion=True
+        if stage.startswith(('mamma_','prompthmr_')) or stage in ('flow_batch','exmr_batch','gvhmr_batch','gemx_reconstruct','sambody4d_reconstruct'):self._batch_has_motion=True
         self.current_stage = stage
         self._batch_inner_stage=stage
         self.job_project = Path(arguments[arguments.index('--project')+1]) if '--project' in arguments else None
@@ -2013,7 +2029,7 @@ class MainWindow(FlowBodyWorkspace,FirstPersonWorkspace,PreviewExportWorkspace,G
                 self.failed=True;self.log.append(str(error));self.status.setText('Cannot prepare people processing: '+str(error))
                 self.next_job();return
             arguments=['--request',str(self._batch_request),'--project',str(self.job_project)]
-        if stage=='gemx_reconstruct':
+        if stage in ('gemx_reconstruct', 'sambody4d_reconstruct'):
             self._batch_request=Path(arguments[arguments.index('--request')+1])
         try:
             if stage == 'flow_soma':
@@ -2151,6 +2167,12 @@ class MainWindow(FlowBodyWorkspace,FirstPersonWorkspace,PreviewExportWorkspace,G
             self.workspace_root=Path(event['root'])
             self.load_project(Path(event['project']), keep_current_options=True)
             self.set_active_result(event['result'])
+        elif kind == 'sambody4d_ready':
+            self.workspace_root=Path(event['root'])
+            self.load_project(Path(event['project']), keep_current_options=True)
+            self.set_active_result(event['result'])
+            if event.get('raw_dir'):
+                self.log.append(f"SAM-Body4D raw output: {event['raw_dir']}")
         elif kind == "prepared":
             self._task_preparing=False
             self._task_manifests={}
@@ -2184,7 +2206,7 @@ class MainWindow(FlowBodyWorkspace,FirstPersonWorkspace,PreviewExportWorkspace,G
         elif kind in {"failed", "blocked"}:
             self.failed = True
             self.task_timer.stop();self.task_info.setText('Failed')
-            label = 'Face tracking failed. ' if self.current_stage == 'face_track' else 'Processing failed. '
+            label = 'Face tracking failed. ' if self.current_stage in ('face_track', 'gnm_face_track') else 'Processing failed. '
             self.status.setText(label + event.get('message', 'See the console for details.'))
             self.log.append(self.status.text())
         elif kind == "complete":

@@ -75,6 +75,11 @@ def worker_command(stage: str, *args: str) -> list[str]:
     if stage == 'face_track':
         from .face_runtime import command as face_command
         return face_command(args)
+    if stage == 'gnm_face_track':
+        from .gnm_runtime import face_worker_command
+        return face_worker_command(args)
+    if stage == 'sambody4d_reconstruct':
+        return [sys.executable, '-X', 'utf8', '-B', '-u', str(ROOT / 'sambody4d_gui_worker_boot.py'), *map(str, args)]
     if stage == 'sam31_people':
         from .sam31_runtime import command as sam31_command
         return sam31_command(args)
