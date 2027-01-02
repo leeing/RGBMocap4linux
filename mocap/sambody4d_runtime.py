@@ -276,7 +276,7 @@ def format_missing_gated_instructions(ckpt_root: str | Path, missing_keys: list[
         "  2. Authenticate once (or pass HF_TOKEN=<your_token>):",
         "     ./runtime_sambody4d/bin/hf auth login   # or: export HF_TOKEN=hf_...",
         "  3. Re-run checkpoint setup:",
-        f"     ./setup_sambody4d.sh --checkpoints-only --ckpt-root {base}",
+        f"     ./scripts/setup/setup_sambody4d.sh --checkpoints-only --ckpt-root {base}",
         "  Or place the files manually under:",
         f"     {base}/sam3/sam3.pt",
         f"     {base}/sam-3d-body-dinov3/model.ckpt",
@@ -292,20 +292,20 @@ def configuration(root: Path = ROOT) -> dict[str, Any]:
     path = receipt_path(root)
     if not path.is_file():
         raise RuntimeError(
-            "SAM-Body4D runtime is not installed. Run './setup_sambody4d.sh' first. See docs/models/SAMBODY4D.md."
+            "SAM-Body4D runtime is not installed. Run './scripts/setup/setup_sambody4d.sh' first. See docs/models/SAMBODY4D.md."
         )
     if path.stat().st_size > 2 * 1024 ** 2:
         raise ValueError("Invalid SAM-Body4D runtime receipt.")
     cfg = json.loads(path.read_text(encoding="utf-8"))
     if cfg.get("version") != PROFILE_VERSION:
         raise RuntimeError(
-            "SAM-Body4D runtime receipt is out of date. Re-run './setup_sambody4d.sh'."
+            "SAM-Body4D runtime receipt is out of date. Re-run './scripts/setup/setup_sambody4d.sh'."
         )
     for key in ("python", "engine"):
         val = cfg.get(key)
         if not isinstance(val, str) or not Path(val).is_absolute() or not Path(val).exists():
             raise RuntimeError(
-                f"Configured SAM-Body4D {key} path is missing ({val}). Re-run './setup_sambody4d.sh'."
+                f"Configured SAM-Body4D {key} path is missing ({val}). Re-run './scripts/setup/setup_sambody4d.sh'."
             )
     return cfg
 
@@ -347,7 +347,7 @@ def status(root: Path = ROOT, ckpt_root: str | Path | None = None) -> dict[str, 
         except Exception as exc:
             info["error"] = str(exc)
     else:
-        info["error"] = "SAM-Body4D runtime is not installed (run ./setup_sambody4d.sh)"
+        info["error"] = "SAM-Body4D runtime is not installed (run ./scripts/setup/setup_sambody4d.sh)"
 
     info["engine_state"] = engine_state(Path(info["engine"]), root=root)
     info["checkpoints"] = ready_checkpoints(resolved_ckpt, root=root, include_occlusion=True)

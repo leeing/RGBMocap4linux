@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "$ROOT"
 
 export PATH="$HOME/.local/bin:/root/.local/bin:/usr/local/cuda/bin:${PATH:-/usr/local/bin:/usr/bin:/bin}"
@@ -13,7 +13,7 @@ if [[ -e "/dev/dxg" && -d "/usr/lib/wsl/lib" ]]; then
 fi
 
 if [[ ! -x "$ROOT/runtime/bin/python" ]]; then
-  echo "ERROR: runtime/bin/python not found. Run ./install_linux.sh first." >&2
+  echo "ERROR: runtime/bin/python not found. Run ./scripts/setup/install_linux.sh first." >&2
   exit 1
 fi
 
@@ -26,7 +26,7 @@ for arg in "$@"; do
     --camera) WITH_CAMERA="--camera"; ASK_CAMERA=0 ;;
     --no-camera) WITH_CAMERA=""; ASK_CAMERA=0 ;;
     -h|--help)
-      echo "Usage: ./setup_prompthmr.sh [--yes|--accept-licenses] [--camera|--no-camera]"
+      echo "Usage: ./scripts/setup/setup_prompthmr.sh [--yes|--accept-licenses] [--camera|--no-camera]"
       exit 0
       ;;
   esac

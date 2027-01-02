@@ -196,7 +196,7 @@ class TestSAMBody4DReadinessSummary(unittest.TestCase):
             self.assertTrue(res["checkpoints_ready"])
             self.assertTrue(res["mhr2smpl_ready"])
             self.assertTrue(res["smpl_model_ready"])
-            self.assertTrue(any("./setup_sambody4d.sh" in m for m in res["missing"]))
+            self.assertTrue(any("./scripts/setup/setup_sambody4d.sh" in m for m in res["missing"]))
 
     def test_gated_checkpoints_missing(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

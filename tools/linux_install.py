@@ -90,7 +90,7 @@ def find_uv(explicit: Path | None = None) -> Path:
     for cand in candidates:
         if cand.is_file() and os.access(cand, os.X_OK):
             return cand.resolve()
-    raise RuntimeError('uv executable was not found. Run ./install_linux.sh to bootstrap uv.')
+    raise RuntimeError('uv executable was not found. Run ./scripts/setup/install_linux.sh to bootstrap uv.')
 
 
 def build_bundled_wheels(dest_wheels_dir: Path) -> dict[str, Path]:
@@ -468,7 +468,7 @@ def verify_and_write_receipts(
     with app_lock(ROOT):
         pending = ROOT / '.setup/git-sync.pending'
         pending.parent.mkdir(parents=True, exist_ok=True)
-        pending.write_text('Run ./install_linux.sh to complete or retry.\n', encoding='utf-8')
+        pending.write_text('Run ./scripts/setup/install_linux.sh to complete or retry.\n', encoding='utf-8')
 
         sync_runtime_lock_registry_hash()
         build_native_motion_correction()

@@ -144,8 +144,8 @@ class SamBody4DTests(unittest.TestCase):
         targets: list[Path] = []
         targets.extend(sorted((REPO_ROOT / "mocap").glob("sambody4d_*.py")))
         targets.append(REPO_ROOT / "tools" / "setup_sambody4d.py")
-        targets.append(REPO_ROOT / "setup_sambody4d.sh")
-        targets.append(REPO_ROOT / "rgbmocap-sambody4d-gradio.sh")
+        targets.append(REPO_ROOT / "scripts" / "setup" / "setup_sambody4d.sh")
+        targets.append(REPO_ROOT / "scripts" / "run" / "rgbmocap-sambody4d-gradio.sh")
 
         forbidden = ("/root/RGBMocap4linux", "/root/.local")
         for path in targets:

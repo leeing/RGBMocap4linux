@@ -270,17 +270,17 @@ def ready_checkpoints(
 def configuration(root: Path = ROOT) -> dict[str, Any]:
     path = receipt_path(root)
     if not path.is_file():
-        raise RuntimeError("GNM Head runtime is not installed. Run './setup_gnm.sh' first.")
+        raise RuntimeError("GNM Head runtime is not installed. Run './scripts/setup/setup_gnm.sh' first.")
     if path.stat().st_size > 2 * 1024 ** 2:
         raise ValueError("Invalid GNM Head runtime receipt.")
     cfg = json.loads(path.read_text(encoding="utf-8"))
     if cfg.get("version") != PROFILE_VERSION:
-        raise RuntimeError("GNM Head runtime receipt is out of date. Re-run './setup_gnm.sh'.")
+        raise RuntimeError("GNM Head runtime receipt is out of date. Re-run './scripts/setup/setup_gnm.sh'.")
     for key in ("python", "engine"):
         val = cfg.get(key)
         if not isinstance(val, str) or not Path(val).is_absolute() or not Path(val).exists():
             raise RuntimeError(
-                f"Configured GNM Head {key} path is missing ({val}). Re-run './setup_gnm.sh'."
+                f"Configured GNM Head {key} path is missing ({val}). Re-run './scripts/setup/setup_gnm.sh'."
             )
     return cfg
 
@@ -326,7 +326,7 @@ def status(root: Path = ROOT, ckpt_root: str | Path | None = None) -> dict[str, 
         except Exception as exc:
             info["error"] = str(exc)
     else:
-        info["error"] = "GNM Head runtime is not installed (run ./setup_gnm.sh)"
+        info["error"] = "GNM Head runtime is not installed (run ./scripts/setup/setup_gnm.sh)"
 
     info["engine_state"] = engine_state(Path(info["engine"]), root=root)
     info["checkpoints"] = ready_checkpoints(resolved_ckpt, root=root, include_optional=False)

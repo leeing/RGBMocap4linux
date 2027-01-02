@@ -20,7 +20,7 @@ def configure(root):
 
 
 def verify(root):
-    cmd = 'install.cmd' if os.name == 'nt' else './install_linux.sh'
+    cmd = 'install.cmd' if os.name == 'nt' else './scripts/setup/install_linux.sh'
     if (root/'.setup/git-sync.pending').exists():
         raise RuntimeError(f'Update was not completed. Run {cmd} to repair before launching.')
     try:

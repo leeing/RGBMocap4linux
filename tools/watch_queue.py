@@ -2,7 +2,7 @@
 """Headless batch watch-folder queue runner for RGB MoCap Linux.
 
 Watches an inbox directory (default ``<data_root>/uploads/inbox``) for settled
-video files, runs reconstruction via ``rgbmocap-cli.sh`` (or a custom
+video files, runs reconstruction via ``scripts/run/rgbmocap-cli.sh`` (or a custom
 ``--runner-cmd`` template without ``shell=True``), retries once automatically
 with ``--resource-mode low_vram`` on CUDA OOM failures, persists queue state
 atomically for the File Bridge UI, and optionally emits webhook notifications
@@ -123,7 +123,7 @@ def build_default_cli_cmd(
     bvh_path: Path,
     blend_path: Path,
 ) -> list[str]:
-    """Build argv for ``rgbmocap-cli.sh run ...``."""
+    """Build argv for ``scripts/run/rgbmocap-cli.sh run ...``."""
     cmd = [
         cli_bin,
         "run",
@@ -334,7 +334,7 @@ class WatchQueueRunner:
             if args.state_file
             else data_root / "cache" / "watch_queue_state.json"
         )
-        self.cli_bin = args.cli_bin or str(ROOT / "rgbmocap-cli.sh")
+        self.cli_bin = args.cli_bin or str(ROOT / "scripts" / "run" / "rgbmocap-cli.sh")
         self.model = args.model
         self.moving_camera = bool(args.moving_camera)
         self.correct_contacts = bool(args.correct_contacts)
@@ -842,7 +842,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--cli-bin",
         default=None,
-        help="Path to rgbmocap-cli.sh (default: <repo>/rgbmocap-cli.sh).",
+        help="Path to scripts/run/rgbmocap-cli.sh (default: <repo>/scripts/run/rgbmocap-cli.sh).",
     )
     parser.add_argument(
         "--model",
@@ -852,12 +852,12 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--moving-camera",
         action="store_true",
-        help="Pass --moving-camera to rgbmocap-cli.sh.",
+        help="Pass --moving-camera to scripts/run/rgbmocap-cli.sh.",
     )
     parser.add_argument(
         "--correct-contacts",
         action="store_true",
-        help="Pass --correct-contacts to rgbmocap-cli.sh.",
+        help="Pass --correct-contacts to scripts/run/rgbmocap-cli.sh.",
     )
     parser.add_argument(
         "--correction-preset",

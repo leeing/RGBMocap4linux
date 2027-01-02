@@ -1,7 +1,7 @@
 """Unit and integration tests for the RGB MoCap Linux Web Kiosk stack.
 
 Covers ``tools/web_kiosk_config.py``, ``tools/web_file_bridge.py``, and
-``rgbmocap-web.sh`` using only the Python 3.10+ standard library.
+``scripts/web/rgbmocap-web.sh`` using only the Python 3.10+ standard library.
 """
 
 from __future__ import annotations
@@ -33,7 +33,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 TOOLS_DIR = REPO_ROOT / "tools"
 CONFIG_SCRIPT = TOOLS_DIR / "web_kiosk_config.py"
 BRIDGE_SCRIPT = TOOLS_DIR / "web_file_bridge.py"
-LAUNCHER_SCRIPT = REPO_ROOT / "rgbmocap-web.sh"
+LAUNCHER_SCRIPT = REPO_ROOT / "scripts" / "web" / "rgbmocap-web.sh"
 
 
 def _load_module(name: str, path: Path) -> Any:
@@ -353,7 +353,7 @@ class WebKioskConfigTests(unittest.TestCase):
         self.assertEqual(launch_tokens[:2], ["/bin/bash", "-lc"])
         self.assertEqual(
             launch_tokens[2],
-            f"cd {shlex.quote(str(hostile_root))} && exec ./rgbmocap.sh >>{shlex.quote(str(hostile_log))} 2>&1",
+            f"cd {shlex.quote(str(hostile_root))} && exec ./scripts/run/rgbmocap.sh >>{shlex.quote(str(hostile_log))} 2>&1",
         )
         syntax = subprocess.run(["/bin/bash", "-n", "-c", launch_tokens[2]], capture_output=True)
         self.assertEqual(syntax.returncode, 0, syntax.stderr.decode("utf-8", "replace"))

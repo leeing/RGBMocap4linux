@@ -103,7 +103,7 @@ def _activate_shared(*, allow_uninstalled: bool = False) -> dict | None:
         if allow_uninstalled:
             return None
         raise RuntimeError(
-            f"Shared Linux runtime is not ready ({exc}). Run './install_linux.sh' to complete installation."
+            f"Shared Linux runtime is not ready ({exc}). Run './scripts/setup/install_linux.sh' to complete installation."
         ) from None
 
 
@@ -592,7 +592,7 @@ def cmd_doctor(args: argparse.Namespace) -> int:
             core_failures.append(f".setup/git-runtime-state.json invalid: {exc}")
     else:
         setup_report["git_runtime_state"] = {"ok": False, "path": str(state_path), "error": "File not found"}
-        core_failures.append(".setup/git-runtime-state.json missing (run ./install_linux.sh)")
+        core_failures.append(".setup/git-runtime-state.json missing (run ./scripts/setup/install_linux.sh)")
 
     receipt_path = ROOT / "SETUP_RECEIPT.json"
     if receipt_path.is_file():
@@ -619,7 +619,7 @@ def cmd_doctor(args: argparse.Namespace) -> int:
             core_failures.append(f"SETUP_RECEIPT.json invalid: {exc}")
     else:
         setup_report["setup_receipt"] = {"ok": False, "path": str(receipt_path), "error": "File not found"}
-        core_failures.append("SETUP_RECEIPT.json missing (run ./install_linux.sh)")
+        core_failures.append("SETUP_RECEIPT.json missing (run ./scripts/setup/install_linux.sh)")
 
     optional_receipts = {
         "camera_alignment": ROOT / ".setup/camera-alignment.json",
@@ -924,7 +924,7 @@ def cmd_models_list(args: argparse.Namespace) -> int:
     if gated_missing:
         print(
             "Gated/manual models still missing (obtain from upstream & import via "
-            "`./rgbmocap-cli.sh models import <key> <file>`):"
+            "`./scripts/run/rgbmocap-cli.sh models import <key> <file>`):"
         )
         for k in gated_missing:
             print(f"  - {k:<24} -> {manual_download_page(k)}")
@@ -961,7 +961,7 @@ def cmd_models_download(args: argparse.Namespace) -> int:
 
     for key in args.keys:
         if key not in BY_KEY:
-            print(f"Error: unknown model key '{key}'. Run `./rgbmocap-cli.sh models list` to view valid keys.", file=sys.stderr)
+            print(f"Error: unknown model key '{key}'. Run `./scripts/run/rgbmocap-cli.sh models list` to view valid keys.", file=sys.stderr)
             return 2
         m = BY_KEY[key]
         _, is_auto = _access_kind(m)
@@ -969,7 +969,7 @@ def cmd_models_download(args: argparse.Namespace) -> int:
             print(
                 f"Error: '{key}' ({m.name}) requires manual license acceptance / download.\n"
                 f"  1. Download from: {manual_download_page(key)}\n"
-                f"  2. Import via:    ./rgbmocap-cli.sh models import {key} /path/to/{m.path.name}",
+                f"  2. Import via:    ./scripts/run/rgbmocap-cli.sh models import {key} /path/to/{m.path.name}",
                 file=sys.stderr,
             )
             return 2
@@ -1013,7 +1013,7 @@ def cmd_models_download(args: argparse.Namespace) -> int:
         for k in gated_skipped:
             m = BY_KEY[k]
             print(f"  - {k:<20} ({m.path.name}): {manual_download_page(k)}")
-            print(f"    Import command: ./rgbmocap-cli.sh models import {k} /path/to/{m.path.name}")
+            print(f"    Import command: ./scripts/run/rgbmocap-cli.sh models import {k} /path/to/{m.path.name}")
 
     return 1 if failures else 0
 
@@ -1025,7 +1025,7 @@ def cmd_models_import(args: argparse.Namespace) -> int:
 
     key = args.key.strip()
     if key not in BY_KEY:
-        print(f"Error: unknown model key '{key}'. Run `./rgbmocap-cli.sh models list` to see all keys.", file=sys.stderr)
+        print(f"Error: unknown model key '{key}'. Run `./scripts/run/rgbmocap-cli.sh models list` to see all keys.", file=sys.stderr)
         return 2
 
     src = Path(args.path).expanduser().resolve()
@@ -2012,9 +2012,9 @@ def cmd_run(args: argparse.Namespace) -> int:
             print(f"  - {k:<22} [{access_lbl}] ({m.name})", file=sys.stderr)
             if not is_auto:
                 print(f"      Download: {manual_download_page(k)}", file=sys.stderr)
-                print(f"      Import  : ./rgbmocap-cli.sh models import {k} /path/to/{m.path.name}", file=sys.stderr)
+                print(f"      Import  : ./scripts/run/rgbmocap-cli.sh models import {k} /path/to/{m.path.name}", file=sys.stderr)
         if has_auto:
-            print(f"\nDownload public weights with: ./rgbmocap-cli.sh models download --for {cli_group}", file=sys.stderr)
+            print(f"\nDownload public weights with: ./scripts/run/rgbmocap-cli.sh models download --for {cli_group}", file=sys.stderr)
         return 3
 
     started_all = time.monotonic()
@@ -2324,7 +2324,7 @@ def build_parser() -> argparse.ArgumentParser:
         "  upstream <args...>    Explicit passthrough to cli_boot.py\n"
     )
     parser = argparse.ArgumentParser(
-        prog="rgbmocap-cli.sh",
+        prog="scripts/run/rgbmocap-cli.sh",
         description="RGB MoCap Headless Linux CLI: diagnostics, model weights, and end-to-end 3D motion capture.",
         epilog=epilog,
         formatter_class=argparse.RawDescriptionHelpFormatter,

@@ -454,7 +454,7 @@ def _write_tensor_atomic(
         raise RuntimeError(
             "PyTorch is unavailable in the current Python interpreter and "
             f"{runtime_py} was not found. Run with a PyTorch environment (e.g. "
-            "'./install_linux.sh' then './runtime/bin/python'), or pass a custom tensor_writer."
+            "'./scripts/setup/install_linux.sh' then './runtime/bin/python'), or pass a custom tensor_writer."
         )
     finally:
         tmp_path.unlink(missing_ok=True)
@@ -476,7 +476,7 @@ def convert_sambody4d_to_project(
     if not tracks:
         raise FileNotFoundError(
             f"No SAM-Body4D SMPL track (*_smpl.npz) found in {src}. "
-            "Run mhr2smpl export first (e.g. './rgbmocap-cli.sh sambody4d --from-dir ... --export-smpl')."
+            "Run mhr2smpl export first (e.g. './scripts/run/rgbmocap-cli.sh sambody4d --from-dir ... --export-smpl')."
         )
 
     if track_id is None:

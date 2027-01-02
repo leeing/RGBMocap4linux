@@ -24,7 +24,7 @@ DRY_RUN=0
 
 usage() {
   cat <<'EOF'
-Usage: bash colab_deploy.sh [OPTIONS]
+Usage: bash scripts/cloud/colab_deploy.sh [OPTIONS]
 
 Options:
   --algo ALGO            Algorithm(s) to deploy: flow, flow_soma (soma_x), exmr, gvhmr,
@@ -47,25 +47,25 @@ Options:
 
 Examples:
   # Deploy only FlowHMR on Colab (fast, skips ExMR/GVHMR/GUI/Blender):
-  bash colab_deploy.sh --algo flow --drive-root /content/drive/MyDrive/RGBMocap
+  bash scripts/cloud/colab_deploy.sh --algo flow --drive-root /content/drive/MyDrive/RGBMocap
 
   # Deploy FlowHMR SOMA-X with VGGT-Commercial weights:
-  bash colab_deploy.sh --algo flow_soma --with-vggt-commercial \
+  bash scripts/cloud/colab_deploy.sh --algo flow_soma --with-vggt-commercial \
     --drive-root /content/drive/MyDrive/RGBMocap
 
   # Deploy ExMR + SAM 3.1 + MoSE3 from GitHub on a fresh Colab L4/A100 VM:
-  bash colab_deploy.sh --repo https://github.com/<you>/RGBMocap4linux.git \
+  bash scripts/cloud/colab_deploy.sh --repo https://github.com/<you>/RGBMocap4linux.git \
     --algo exmr,sam31,mose3 --drive-root /content/drive/MyDrive/RGBMocap
 
   # Deploy GEM-X, PromptHMR, MAMMA, or ViDiHand2:
-  bash colab_deploy.sh --algo gemx --drive-root /content/drive/MyDrive/RGBMocap
-  bash colab_deploy.sh --algo prompthmr --drive-root /content/drive/MyDrive/RGBMocap
-  bash colab_deploy.sh --algo mamma --drive-root /content/drive/MyDrive/RGBMocap
-  bash colab_deploy.sh --algo vidihand2 --drive-root /content/drive/MyDrive/RGBMocap
+  bash scripts/cloud/colab_deploy.sh --algo gemx --drive-root /content/drive/MyDrive/RGBMocap
+  bash scripts/cloud/colab_deploy.sh --algo prompthmr --drive-root /content/drive/MyDrive/RGBMocap
+  bash scripts/cloud/colab_deploy.sh --algo mamma --drive-root /content/drive/MyDrive/RGBMocap
+  bash scripts/cloud/colab_deploy.sh --algo vidihand2 --drive-root /content/drive/MyDrive/RGBMocap
 
   # Deploy only SAM-Body4D or GNM Head (fully isolated, skips all 6 core runtimes):
-  bash colab_deploy.sh --algo sambody4d --drive-root /content/drive/MyDrive/RGBMocap
-  bash colab_deploy.sh --algo gnm --drive-root /content/drive/MyDrive/RGBMocap
+  bash scripts/cloud/colab_deploy.sh --algo sambody4d --drive-root /content/drive/MyDrive/RGBMocap
+  bash scripts/cloud/colab_deploy.sh --algo gnm --drive-root /content/drive/MyDrive/RGBMocap
 EOF
 }
 
@@ -95,9 +95,10 @@ fi
 
 # Resolve repo directory
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+REPO_ROOT="$(cd -- "$SCRIPT_DIR/../.." && pwd)"
 if [[ -z "$WORK_DIR" ]]; then
-  if [[ -f "$SCRIPT_DIR/tools/colab_sync.py" ]]; then
-    WORK_DIR="$SCRIPT_DIR"
+  if [[ -f "$REPO_ROOT/tools/colab_sync.py" ]]; then
+    WORK_DIR="$REPO_ROOT"
   else
     WORK_DIR="/content/RGBMocap4linux"
   fi
@@ -221,45 +222,45 @@ if (( NEED_CORE_INSTALL == 1 )); then
   fi
   if (( RESTORE_RC == 0 )); then
     echo "[colab_deploy] All core runtimes restored from cache; refreshing receipts (--verify-only)..."
-    ./install_linux.sh "${INSTALL_ARGS[@]}" --verify-only
+    ./scripts/setup/install_linux.sh "${INSTALL_ARGS[@]}" --verify-only
   else
     echo "[colab_deploy] Cache miss detected; installing selected core runtime(s): ${CORE_ALGOS[*]} ..."
-    ./install_linux.sh "${INSTALL_ARGS[@]}"
+    ./scripts/setup/install_linux.sh "${INSTALL_ARGS[@]}"
   fi
 fi
 
 if (( NEED_SAM31 == 1 )); then
   if [[ ! -d "$WORK_DIR/runtime_sam31" ]]; then
     echo "[colab_deploy] Setting up optional SAM 3.1 overlay..."
-    ./setup_sam31.sh --yes
+    ./scripts/setup/setup_sam31.sh --yes
   fi
 fi
 
 if (( NEED_MOSE3 == 1 )); then
   if [[ ! -f "$WORK_DIR/third_party/MoSE3/mose3/models/mose3.py" ]]; then
     echo "[colab_deploy] Setting up optional MoSE3 source..."
-    ./setup_mose3.sh --yes
+    ./scripts/setup/setup_mose3.sh --yes
   fi
 fi
 
 if (( NEED_GEMX == 1 )); then
   if [[ ! -d "$WORK_DIR/runtime_gemx" || ! -f "$WORK_DIR/.setup/gemx-runtime.json" ]]; then
     echo "[colab_deploy] Setting up optional GEM-X runtime..."
-    ./setup_gemx.sh --yes
+    ./scripts/setup/setup_gemx.sh --yes
   fi
 fi
 
 if (( NEED_PROMPTHMR == 1 )); then
   if [[ ! -d "$WORK_DIR/runtime_prompthmr" || ! -f "$WORK_DIR/.setup/prompthmr-runtime.json" ]]; then
     echo "[colab_deploy] Setting up optional PromptHMR runtime..."
-    ./setup_prompthmr.sh --yes
+    ./scripts/setup/setup_prompthmr.sh --yes
   fi
 fi
 
 if (( NEED_MAMMA == 1 )); then
   if [[ ! -d "$WORK_DIR/runtime_mamma" || ! -f "$WORK_DIR/.setup/mamma-runtime.json" ]]; then
     echo "[colab_deploy] Setting up optional MAMMA runtime..."
-    ./setup_mamma.sh --yes
+    ./scripts/setup/setup_mamma.sh --yes
   fi
 fi
 
@@ -275,21 +276,21 @@ if (( NEED_VIDIHAND2 == 1 )); then
   fi
   if (( has_vidihand2_rev == 0 )); then
     echo "[colab_deploy] Setting up optional ViDiHand2 source..."
-    ./setup_vidihand2.sh --yes
+    ./scripts/setup/setup_vidihand2.sh --yes
   fi
 fi
 
 if (( NEED_SAMBODY4D == 1 )); then
   if [[ ! -x "$WORK_DIR/runtime_sambody4d/bin/python" ]]; then
     echo "[colab_deploy] Setting up isolated SAM-Body4D runtime (--skip-checkpoints; weights synced separately)..."
-    ./setup_sambody4d.sh --skip-checkpoints
+    ./scripts/setup/setup_sambody4d.sh --skip-checkpoints
   fi
 fi
 
 if (( NEED_GNM == 1 )); then
   if [[ ! -x "$WORK_DIR/runtime_gnm/bin/python" ]]; then
     echo "[colab_deploy] Setting up isolated GNM Head runtime (--skip-checkpoints; weights synced separately)..."
-    ./setup_gnm.sh --skip-checkpoints --yes
+    ./scripts/setup/setup_gnm.sh --skip-checkpoints --yes
   fi
 fi
 
@@ -313,4 +314,4 @@ echo "  Drive    : $DRIVE_ROOT"
 echo "  Algos    : ${ALGOS[*]}"
 echo "Next:"
 echo "  export RGB_MOCAP_DATA=\"$DATA_ROOT\""
-echo "  ./rgbmocap-cli.sh doctor"
+echo "  ./scripts/run/rgbmocap-cli.sh doctor"

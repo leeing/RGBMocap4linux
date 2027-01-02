@@ -52,17 +52,17 @@ def gnm_face_readiness_summary(
             f"JAX backend: {backend_label}"
         )
     elif not installed:
-        text = "GNM Head runtime not installed. Run ./setup_gnm.sh"
+        text = "GNM Head runtime not installed. Run ./scripts/setup/setup_gnm.sh"
         tooltip = (
             "Install the isolated Google GNM Head Python 3.12 runtime and checkpoints:\n"
-            "  ./setup_gnm.sh"
+            "  ./scripts/setup/setup_gnm.sh"
         )
     else:
         missing_str = ", ".join(missing) if missing else "required checkpoints"
-        text = f"GNM Head checkpoints missing ({missing_str}). Run ./setup_gnm.sh --checkpoints-only"
+        text = f"GNM Head checkpoints missing ({missing_str}). Run ./scripts/setup/setup_gnm.sh --checkpoints-only"
         tooltip = (
             f"Missing checkpoints in {ckpts.get('ckpt_root')}:\n  {missing_str}\n\n"
-            "Download with:\n  ./setup_gnm.sh --checkpoints-only"
+            "Download with:\n  ./scripts/setup/setup_gnm.sh --checkpoints-only"
         )
 
     return {
@@ -156,7 +156,7 @@ class GNMFaceWorkspace:
         summary = gnm_face_readiness_summary(mode=mode, root=ROOT)
         if not summary["ready"]:
             raise ValueError(
-                f"{summary['text']} (run './setup_gnm.sh' to install the GNM Head runtime and checkpoints)."
+                f"{summary['text']} (run './scripts/setup/setup_gnm.sh' to install the GNM Head runtime and checkpoints)."
             )
         root = self.face_project()
         if root is None:

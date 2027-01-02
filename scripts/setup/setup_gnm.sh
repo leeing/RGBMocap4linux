@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "$ROOT"
 
 export PATH="$HOME/.local/bin:/usr/local/cuda/bin:/usr/lib/wsl/lib:${PATH:-/usr/local/bin:/usr/bin:/bin}"
@@ -20,4 +20,4 @@ if [[ -z "${RGB_MOCAP_DATA:-}" ]]; then
   fi
 fi
 
-exec python3 -X utf8 -B "$ROOT/tools/setup_sambody4d.py" "$@"
+exec python3 -X utf8 -B "$ROOT/tools/setup_gnm.py" "$@"

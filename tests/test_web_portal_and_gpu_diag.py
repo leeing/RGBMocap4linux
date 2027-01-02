@@ -1031,10 +1031,10 @@ class DockerConfigStructureTests(unittest.TestCase):
             "ARG PREINSTALL_RUNTIME=0",
             "RGB_MOCAP_DATA=/data",
             "EXPOSE 6900 6901 6902",
-            'CMD ["./rgbmocap-web.sh", "start", "--single-port", "--listen-all", "--foreground"]',
+            'CMD ["./scripts/web/rgbmocap-web.sh", "start", "--single-port", "--listen-all", "--foreground"]',
             "kasmvncserver",
             "uv/install.sh",
-            "install_linux.sh",
+            "scripts/setup/install_linux.sh",
         ):
             self.assertIn(expected, text)
 

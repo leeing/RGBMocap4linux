@@ -68,7 +68,7 @@ assert Path(model_builder.__file__).is_relative_to(Path(sys.argv[1]))
 def install():
     exmr_py = _exmr_python()
     if not exmr_py.is_file():
-        raise RuntimeError('Run install.cmd first.' if os.name == 'nt' else 'Run ./install_linux.sh first.')
+        raise RuntimeError('Run install.cmd first.' if os.name == 'nt' else 'Run ./scripts/setup/install_linux.sh first.')
     if os.name != 'nt' and Path(sys.prefix).resolve() != (ROOT / 'runtime_exmr').resolve():
         subprocess.run([str(exmr_py), '-I', '-X', 'utf8', '-B', str(Path(__file__).resolve()), '--in-exmr'],
                        env=_subproc_env(), check=True)

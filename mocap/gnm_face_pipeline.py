@@ -277,7 +277,7 @@ def run_gnm_head(
         raise RuntimeError(
             "Missing GNM Head checkpoints: "
             + ", ".join(ckpts["required_missing"])
-            + f". Run './setup_gnm.sh --checkpoints-only{' --with-glr-large' if need_large else ''} --ckpt-root {resolved_ckpt}'."
+            + f". Run './scripts/setup/setup_gnm.sh --checkpoints-only{' --with-glr-large' if need_large else ''} --ckpt-root {resolved_ckpt}'."
         )
 
     project_path = Path(project).expanduser().resolve() if project is not None else None

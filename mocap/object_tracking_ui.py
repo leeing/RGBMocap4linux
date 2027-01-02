@@ -438,7 +438,7 @@ class ObjectTrackingDialog(QDialog):
         try:
             exe = runtime_python(runtime_root() / 'runtime_exmr')
             if not exe.is_file():
-                installer = 'install.cmd' if os.name == 'nt' else './install_linux.sh'
+                installer = 'install.cmd' if os.name == 'nt' else './scripts/setup/install_linux.sh'
                 raise ValueError(f'The ExMR runtime is missing. Run {installer} before object tracking.')
             if stage == 'mask':
                 from .sam31_runtime import location

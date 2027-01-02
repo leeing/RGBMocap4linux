@@ -255,7 +255,7 @@ def run_sambody4d(
         raise RuntimeError(
             "Missing required SAM-Body4D public checkpoints: "
             + ", ".join(ckpts["required_missing"])
-            + f". Run './setup_sambody4d.sh --checkpoints-only --ckpt-root {resolved_ckpt}'."
+            + f". Run './scripts/setup/setup_sambody4d.sh --checkpoints-only --ckpt-root {resolved_ckpt}'."
         )
 
     if output_dir is None:

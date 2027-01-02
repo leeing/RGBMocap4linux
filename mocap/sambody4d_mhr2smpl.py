@@ -508,7 +508,7 @@ def export_sambody4d_smpl(
     if smpl_model_path is None:
         raise FileNotFoundError(
             "SMPL_NEUTRAL.pkl not found under models/body_models/smpl/. "
-            "Import key 'smpl' via './rgbmocap-cli.sh models import smpl /path/to/SMPL_NEUTRAL.pkl' first."
+            "Import key 'smpl' via './scripts/run/rgbmocap-cli.sh models import smpl /path/to/SMPL_NEUTRAL.pkl' first."
         )
 
     assets = ensure_mhr2smpl_assets(ckpt_root=ckpt_root, root=root)

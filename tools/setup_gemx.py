@@ -99,7 +99,7 @@ def setup(root=ROOT):
         base = engine.runtime_py(root / 'runtime_exmr')
         uv = engine.find_uv_binary(root)
         if not base.is_file():
-            raise RuntimeError('Run ./install_linux.sh first to prepare ExMR Python and the installer.')
+            raise RuntimeError('Run ./scripts/setup/install_linux.sh first to prepare ExMR Python and the installer.')
     logs = root / '.setup/logs'
     logs.mkdir(parents=True, exist_ok=True)
     cache = root / '.setup/gemx-downloads'

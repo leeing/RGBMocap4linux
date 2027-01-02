@@ -281,7 +281,7 @@ class SamBody4DToProjectTests(unittest.TestCase):
             shell_steps = text
             py_steps = text
 
-        for check in ("bash -n", "shellcheck -S error", "colab_deploy.sh", "flow_soma", "mose3", "gemx"):
+        for check in ("bash -n", "shellcheck -S error", "scripts/cloud/colab_deploy.sh", "flow_soma", "mose3", "gemx"):
             self.assertIn(check, shell_steps)
         for test_mod in (
             "tests/test_linux_port_fixes.py",

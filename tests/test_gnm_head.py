@@ -110,7 +110,7 @@ class GNMRuntimeAndUITests(unittest.TestCase):
             summary = gnm_face_readiness_summary(mode="fast", root=Path(tmp))
             self.assertFalse(summary["ready"])
             self.assertFalse(summary["installed"])
-            self.assertIn("./setup_gnm.sh", summary["text"])
+            self.assertIn("./scripts/setup/setup_gnm.sh", summary["text"])
 
     def test_setup_parser_flags(self) -> None:
         parser = build_setup_parser()

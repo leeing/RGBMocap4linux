@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "$ROOT"
 
 export PATH="$HOME/.local/bin:/usr/local/cuda/bin:/usr/lib/wsl/lib:${PATH:-/usr/local/bin:/usr/bin:/bin}"
@@ -28,7 +28,7 @@ for arg in "$@"; do
     --port=*) PORT="${arg#--port=}" ;;
     --host=*) HOST="${arg#--host=}" ;;
     -h|--help)
-      echo "Usage: ./rgbmocap-sambody4d-gradio.sh [--host=127.0.0.1] [--port=7860]"
+      echo "Usage: ./scripts/run/rgbmocap-sambody4d-gradio.sh [--host=127.0.0.1] [--port=7860]"
       exit 0
       ;;
   esac
@@ -41,7 +41,7 @@ fi
 PY="$ROOT/runtime_sambody4d/bin/python"
 ENG="$ROOT/third_party/sam-body4d"
 if [[ ! -x "$PY" || ! -f "$ENG/app.py" ]]; then
-  echo "ERROR: SAM-Body4D runtime is not installed. Run ./setup_sambody4d.sh first." >&2
+  echo "ERROR: SAM-Body4D runtime is not installed. Run ./scripts/setup/setup_sambody4d.sh first." >&2
   exit 1
 fi
 

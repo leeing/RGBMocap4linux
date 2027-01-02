@@ -35,7 +35,7 @@ def prepare(root):
     record()
     failures = [name for name, row in rows.items() if row['status'] != 'ready']
     if failures:
-        cmd = 'install.cmd' if os.name == 'nt' else './install_linux.sh'
+        cmd = 'install.cmd' if os.name == 'nt' else './scripts/setup/install_linux.sh'
         print('Installation complete with warnings. The base app is ready. Unavailable: '
               + ', '.join(failures) + f'. Rerun {cmd} to retry; see .setup/git-components.json. '
               'Use Setup_FastCam.cmd if FastCam asks for setup or license review.', flush=True)

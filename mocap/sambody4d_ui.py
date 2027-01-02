@@ -124,7 +124,7 @@ def sambody4d_readiness_summary(
 
     missing: list[str] = []
     if not runtime_installed:
-        missing.append("Isolated SAM-Body4D runtime is not installed. Run: ./setup_sambody4d.sh")
+        missing.append("Isolated SAM-Body4D runtime is not installed. Run: ./scripts/setup/setup_sambody4d.sh")
 
     required_missing = list(ckpts.get("required_missing", []))
     gated_missing = [key for key in ckpts.get("gated_missing", []) if key in required_missing]
@@ -136,21 +136,21 @@ def sambody4d_readiness_summary(
             f"Gated Meta checkpoints missing ({', '.join(gated_missing)}): request Hugging Face access "
             "for facebook/sam3 and facebook/sam-3d-body-dinov3, run "
             "'./runtime_sambody4d/bin/hf auth login' (or set HF_TOKEN), then run "
-            f"'./setup_sambody4d.sh --checkpoints-only --ckpt-root {ckpt_text}'."
+            f"'./scripts/setup/setup_sambody4d.sh --checkpoints-only --ckpt-root {ckpt_text}'."
         )
     if public_missing:
         missing.append(
             f"Public checkpoints missing ({', '.join(public_missing)}): run "
-            f"'./setup_sambody4d.sh --checkpoints-only --ckpt-root {ckpt_text}'."
+            f"'./scripts/setup/setup_sambody4d.sh --checkpoints-only --ckpt-root {ckpt_text}'."
         )
     if not mhr2smpl_ok:
         conv_missing = ", ".join(conv.get("missing", [])) or "best_model.pth, sample_idx.npy, mhr2smpl_mapping.npz"
         missing.append(
-            f"MHR2SMPL converter weights missing ({conv_missing}): run './setup_sambody4d.sh --mhr2smpl-only'."
+            f"MHR2SMPL converter weights missing ({conv_missing}): run './scripts/setup/setup_sambody4d.sh --mhr2smpl-only'."
         )
     if not smpl_model_ok:
         missing.append(
-            "SMPL_NEUTRAL.pkl missing: run './rgbmocap-cli.sh models import smpl /path/to/SMPL_NEUTRAL.pkl'."
+            "SMPL_NEUTRAL.pkl missing: run './scripts/run/rgbmocap-cli.sh models import smpl /path/to/SMPL_NEUTRAL.pkl'."
         )
 
     ready = runtime_installed and checkpoints_ready and mhr2smpl_ok and smpl_model_ok
@@ -469,10 +469,10 @@ def sambody4d_runtime_panel(dialog: Any) -> Any:
 
     commands_label = QLabel(
         "Setup commands (run from repository root):\n"
-        "  ./setup_sambody4d.sh\n"
-        "  ./setup_sambody4d.sh --checkpoints-only   (requires HF access for gated Meta models)\n"
-        "  ./setup_sambody4d.sh --mhr2smpl-only\n"
-        "  ./rgbmocap-cli.sh models import smpl /path/to/SMPL_NEUTRAL.pkl"
+        "  ./scripts/setup/setup_sambody4d.sh\n"
+        "  ./scripts/setup/setup_sambody4d.sh --checkpoints-only   (requires HF access for gated Meta models)\n"
+        "  ./scripts/setup/setup_sambody4d.sh --mhr2smpl-only\n"
+        "  ./scripts/run/rgbmocap-cli.sh models import smpl /path/to/SMPL_NEUTRAL.pkl"
     )
     commands_label.setObjectName("muted")
     commands_label.setWordWrap(True)
