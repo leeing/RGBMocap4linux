@@ -2,12 +2,12 @@
 set -euo pipefail
 
 SCRIPT_PATH="$(readlink -f "${BASH_SOURCE[0]}")"
-ROOT="$(cd "$(dirname "$SCRIPT_PATH")" && pwd)"
+ROOT="$(cd "$(dirname "$SCRIPT_PATH")/../.." && pwd)"
 
 PYTHON_BIN="$ROOT/runtime/bin/python"
 if [ ! -x "$PYTHON_BIN" ]; then
     echo "[rgbmocap] Error: Managed Linux runtime not found at $PYTHON_BIN" >&2
-    echo "Please run './install_linux.sh' first to provision the RGB MoCap environments." >&2
+    echo "Please run './scripts/setup/install_linux.sh' first to provision the RGB MoCap environments." >&2
     exit 1
 fi
 
@@ -39,18 +39,18 @@ else
     done
     if [ "$WANT_HELP" -eq 0 ]; then
         echo "[rgbmocap] No active X11 (DISPLAY) or Wayland (WAYLAND_DISPLAY) display server detected." >&2
-        echo "  - Headless virtual X11 (with Mesa GL): xvfb-run -a ./rgbmocap.sh $*" >&2
-        echo "  - Offscreen Qt check (no 3D GL view):  QT_QPA_PLATFORM=offscreen ./rgbmocap.sh $*" >&2
+        echo "  - Headless virtual X11 (with Mesa GL): xvfb-run -a ./scripts/run/rgbmocap.sh $*" >&2
+        echo "  - Offscreen Qt check (no 3D GL view):  QT_QPA_PLATFORM=offscreen ./scripts/run/rgbmocap.sh $*" >&2
         if [ -d /mnt/wslg ] || [ -S /tmp/.X11-unix/X0 ]; then
-            echo "  - WSLg desktop (if DISPLAY unset):     DISPLAY=:0 ./rgbmocap.sh $*" >&2
+            echo "  - WSLg desktop (if DISPLAY unset):     DISPLAY=:0 ./scripts/run/rgbmocap.sh $*" >&2
         fi
-        echo "  - Headless server CLI (no GUI needed): ./rgbmocap-cli.sh --help" >&2
+        echo "  - Headless server CLI (no GUI needed): ./scripts/run/rgbmocap-cli.sh --help" >&2
         exit 1
     fi
 fi
 
 # Mirror launch_source.py validation & GUI activation while honoring caller RGB_MOCAP_DATA
-# and pointing repair instructions to ./install_linux.sh (leaving launch_source.py untouched for Windows).
+# and pointing repair instructions to ./scripts/setup/install_linux.sh (leaving launch_source.py untouched for Windows).
 LAUNCH_CODE='
 import hashlib, json, os, sys
 from pathlib import Path
@@ -72,7 +72,7 @@ sys.dont_write_bytecode = True
 from tools.session_lock import app_lock
 with app_lock(root):
     if (root / ".setup/git-sync.pending").exists():
-        raise SystemExit("Update was not completed. Run ./install_linux.sh to repair before launching.")
+        raise SystemExit("Update was not completed. Run ./scripts/setup/install_linux.sh to repair before launching.")
     try:
         state = json.loads((root / ".setup/git-runtime-state.json").read_text(encoding="utf-8"))
         for key, rel in [
@@ -84,7 +84,7 @@ with app_lock(root):
             if state[key] != hashlib.sha256((root / rel).read_bytes()).hexdigest():
                 raise ValueError("Installed dependencies do not match this source version.")
     except (OSError, KeyError, ValueError) as exc:
-        raise SystemExit("Run ./install_linux.sh before launching: " + str(exc)) from None
+        raise SystemExit("Run ./scripts/setup/install_linux.sh before launching: " + str(exc)) from None
     from mocap.runtime_registry import activate
     activate(root, "gui")
     from app import main

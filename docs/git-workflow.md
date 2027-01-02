@@ -130,19 +130,19 @@ git config --local rerere.enabled true
 python3 -m py_compile mocap/*.py tools/*.py
 
 # 2. Shell 脚本语法检查
-bash -n install_linux.sh rgbmocap-cli.sh colab_deploy.sh scripts/sync-upstream.sh
+bash -n scripts/setup/install_linux.sh scripts/run/rgbmocap-cli.sh scripts/cloud/colab_deploy.sh scripts/sync-upstream.sh
 
 # 3. 环境体检（使用隔离运行时）
-./rgbmocap-cli.sh doctor
+./scripts/run/rgbmocap-cli.sh doctor
 
 # 4. 运行核心单元测试（使用 shared 运行时中的 pytest）
 ./runtime/bin/python -I -X utf8 -m pytest tests/test_body_contacts.py tests/test_camera_alignment.py tests/test_model_manager.py -q
 
 # 5. 验证 Colab 同步计划与按算法安装参数
-bash colab_deploy.sh --algo flow --drive-root /tmp/dryrun-drive --dry-run
+bash scripts/cloud/colab_deploy.sh --algo flow --drive-root /tmp/dryrun-drive --dry-run
 ```
 
-如上游更新涉及 `third_party/KimodoMotionCorrection` C++ 源码或 `installer/runtime-lock.json` 依赖，还需补跑 `./install_linux.sh --verify-only` 或对应模块的重新编译与校验。
+如上游更新涉及 `third_party/KimodoMotionCorrection` C++ 源码或 `installer/runtime-lock.json` 依赖，还需补跑 `./scripts/setup/install_linux.sh --verify-only` 或对应模块的重新编译与校验。
 
 测试全部通过后，再推送维护分支：
 

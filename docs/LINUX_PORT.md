@@ -1,6 +1,6 @@
 # RGB MoCap Linux 移植架构审计与使用指南
 
-本文档面向 Linux 桌面工作站、WSL2 环境与无头（Headless）GPU 服务器用户及开发者，完整记录 **RGB MoCap (`v1.0.1`)** 的 Linux 移植源码审计结论、跨平台兼容修复细节、一键安装流程、受限模型（MPI-IS / Hugging Face）合规导入方式，以及桌面 GUI（`./rgbmocap.sh`）与无头服务器 CLI（`./rgbmocap-cli.sh`）的完整用法。
+本文档面向 Linux 桌面工作站、WSL2 环境与无头（Headless）GPU 服务器用户及开发者，完整记录 **RGB MoCap (`v1.0.1`)** 的 Linux 移植源码审计结论、跨平台兼容修复细节、一键安装流程、受限模型（MPI-IS / Hugging Face）合规导入方式，以及桌面 GUI（`./scripts/run/rgbmocap.sh`）与无头服务器 CLI（`./scripts/run/rgbmocap-cli.sh`）的完整用法。
 
 > **兼容性原则**：本次移植严格遵循 `AGENTS.md` 规范，100% 保留上游 Windows (`os.name == 'nt'`) 分发包、独立多 Python 运行时隔离架构、推理数值精度、缓存指纹文件（`requirements-windows.txt` 等）以及模型收据校验逻辑。
 
@@ -18,8 +18,8 @@
 | **B2：进程单实例锁 (`msvcrt.locking`)** | 仅 `tools/session_lock.py` 使用 `msvcrt.locking`。 | **部分属实，遗漏安装引擎锁**：<br>1. `tools/session_lock.py:4,14-17` 确认使用 `msvcrt.locking`，已在 POSIX 下切换为 `fcntl.flock(..., LOCK_EX \| LOCK_NB)`。<br>2. **原方案遗漏 `installer/engine.py:7,271,293`**：该文件在模块顶层直接 `import msvcrt` 并锁定 `.setup/install.lock`，导致 `setup_gemx.py`、`setup_mamma.py`、`setup_prompthmr.py` 等脚本一导入 `installer.engine` 即在 Linux 上崩溃。已同步完成 `fcntl.flock` 跨平台适配。 |
 | **B3：多运行时隔离注册表 (`runtime_registry.py`)** | 6 个核心环境硬编码 `python.exe` 与 `Lib/site-packages`。 | **架构确认，补充强耦合哈希与二级运行时适配**：<br>1. 6 个核心 Profile：基于 **Python `3.10.22`** 的 `shared` (`runtime`) 及叠加层 `gui` (`runtime_gui`)、`flow` (`runtime_flow`)、`hand` (`runtime_hand`)、`htd` (`runtime_htd`)，以及基于 **Python `3.12.10`** 的独立 `exmr` (`runtime_exmr`)。POSIX 下已通过 `mocap/platform_paths.py` 适配 `bin/python`、`lib/pythonX.Y/site-packages` 与 `uv` 软链接前缀解析。<br>2. **锁文件哈希强耦合**：`mocap/runtime_registry.py` 的 SHA-256 被 `installer/runtime-lock.json` (`registry_sha256`) 与 `.setup/git-runtime-state.json` 严格校验，修改注册表后必须同步更新锁与状态收据。<br>3. **补全全部二级/可选运行时**：`face_runtime.py`（跳过 `face-windows.lock` 中仅限 `win_amd64` 的 wheel 哈希）、`setup_sam31.py`、`pear_runtime.py` + `pear/alignment_support.py`（Linux 下使用 `kornia_rs==0.1.9` `manylinux` wheel）、`gemx_runtime.py`（移除 `os.name != 'nt'` 限制并支持 Linux CUDA `.so` 解析）、`mamma_gravity.py`、`flow_hamer.py`、`scene_data.py`、`prompthmr_camera_runtime.py`（纳入 `.so` 后缀并替换 MSVC 编译参数）。 |
 | **B4：外部媒体与 3D 工具 (`blender`, `ffmpeg`, `ffprobe`)** | `retarget/runtime.py` 找 Blender；`image_io.py`、`video_reader.py`、`preview_export.py` 找 FFmpeg。 | **Blender 属实，FFmpeg 定位点存在偏差**：<br>1. `mocap/retarget/runtime.py` 已补充 `runtime_character/blender`、`$RGBMOCAP_BLENDER/blender`、`/opt/blender-4.5/blender` 及系统 `PATH` 查找。<br>2. `mocap/image_io.py` 实际使用 `cv2.imdecode`（无外部二进制调用），`native_compat/video_reader.py` 使用 PyAV (`av`)，`preview_export.py` 委托给 `mocap.video.executable()`。真正的二进制解析集中在 **`mocap/video.py:14-19`**，已补充 `tools/bin/{ffmpeg,ffprobe}`（无 `.exe`）与系统 `shutil.which` 查找。 |
-| **B5：安装器链路与状态收据 Schema** | 提及 `tools/bootstrap.ps1` 与 `requirements-*`。 | **修正引导链路并保护缓存指纹文件**：<br>1. 仓库中不存在 `tools/bootstrap.ps1`；真实链路为 `install.cmd -> tools/git_bootstrap.ps1 -> tools/git_managed_install.py`。<br>2. **`requirements-windows.txt`、`requirements-flow-windows.txt`、`requirements-hand-windows.txt` 被 `mocap/worker.py` 作为只读缓存指纹参与 SHA-256 计算，严禁修改或删除**。<br>3. 新增 `./install_linux.sh` 及可选 `./setup_{sam31,gemx,prompthmr,mamma}.sh`，完整产出符合 `launch_source.py` 校验要求的 `.setup/git-runtime-state.json` 与 `SETUP_RECEIPT.json`。 |
-| **B6：GUI OpenGL 4.3 视口与冒烟参数** | `app.py` 支持 `--smoke-*` 参数，需验证 OpenGL 上下文。 | **确认 OpenGL 4.3 Compute Shader 机制**：<br>1. `mocap/viewport.py` 与 `mesh_gl.py`/`rig_gl.py` 依赖 **OpenGL 4.3 Core Profile Compute Shaders** (`glDispatchCompute`)。<br>2. 当 `QT_QPA_PLATFORM=offscreen` 时，`ViewportBase` 自动降级为普通 `QWidget`（安全跳过 3D GL 渲染，不崩溃）；在 `xvfb-run`（Mesa `llvmpipe` OpenGL 4.5 Core）或桌面 X11/Wayland/WSLg 下可完整执行 GL 4.3 计算着色器。<br>3. 注意 `app.py --smoke-run-analysis` 仅针对 GVHMR 的 `keypoints.npz`；服务器端完整无头推理请使用新增的 `./rgbmocap-cli.sh run`。 |
+| **B5：安装器链路与状态收据 Schema** | 提及 `tools/bootstrap.ps1` 与 `requirements-*`。 | **修正引导链路并保护缓存指纹文件**：<br>1. 仓库中不存在 `tools/bootstrap.ps1`；真实链路为 `install.cmd -> tools/git_bootstrap.ps1 -> tools/git_managed_install.py`。<br>2. **`requirements-windows.txt`、`requirements-flow-windows.txt`、`requirements-hand-windows.txt` 被 `mocap/worker.py` 作为只读缓存指纹参与 SHA-256 计算，严禁修改或删除**。<br>3. 新增 `./scripts/setup/install_linux.sh` 及可选 `./scripts/setup/setup_{sam31,gemx,prompthmr,mamma}.sh`，完整产出符合 `launch_source.py` 校验要求的 `.setup/git-runtime-state.json` 与 `SETUP_RECEIPT.json`。 |
+| **B6：GUI OpenGL 4.3 视口与冒烟参数** | `app.py` 支持 `--smoke-*` 参数，需验证 OpenGL 上下文。 | **确认 OpenGL 4.3 Compute Shader 机制**：<br>1. `mocap/viewport.py` 与 `mesh_gl.py`/`rig_gl.py` 依赖 **OpenGL 4.3 Core Profile Compute Shaders** (`glDispatchCompute`)。<br>2. 当 `QT_QPA_PLATFORM=offscreen` 时，`ViewportBase` 自动降级为普通 `QWidget`（安全跳过 3D GL 渲染，不崩溃）；在 `xvfb-run`（Mesa `llvmpipe` OpenGL 4.5 Core）或桌面 X11/Wayland/WSLg 下可完整执行 GL 4.3 计算着色器。<br>3. 注意 `app.py --smoke-run-analysis` 仅针对 GVHMR 的 `keypoints.npz`；服务器端完整无头推理请使用新增的 `./scripts/run/rgbmocap-cli.sh run`。 |
 
 ### 1.2 审计与实测发现并修复的 7 类致命 Linux 崩溃缺陷（原方案遗漏）
 
@@ -51,7 +51,7 @@
 
 7. **Linux 下 `opencv-python` (`cv2/qt/plugins` Qt5) 与 PySide6 (Qt6) 插件路径冲突及 XCB 动态库依赖**
    - Linux `opencv-python` wheel 在导入 `cv2` 时（`cv2/config-3.py`）会无条件将 `QT_QPA_PLATFORM_PLUGIN_PATH` 劫持到自带的 Qt5 `cv2/qt/plugins` 目录并注入 `QT_QPA_FONTDIR`，导致随后初始化的 PySide6 Qt6 `QApplication` 试图加载 Qt5 的 `libqxcb.so` 而直接触发 `SIGABRT`（exit 134）崩溃；同时 PySide6 的 `libqxcb.so` 依赖宿主机的 `libxcb-icccm4` 与 `libxcb-keysyms1`。
-   - **修复**：在 `mocap/gui.py` 非 Windows 分支中显式将 `QT_QPA_PLATFORM_PLUGIN_PATH` 恢复至 `PySide6/Qt/plugins` 并清理 `cv2` 字体目录污染；同时在 `install_linux.sh` 与 `./rgbmocap-cli.sh doctor` 中加入 `libxcb-icccm4`、`libxcb-keysyms1` 等 XCB 动态库的完整性检查；此外 `rgbmocap.sh` 使用 `setdefault` 保留外部传入的 `RGB_MOCAP_DATA` 数据隔离目录。
+   - **修复**：在 `mocap/gui.py` 非 Windows 分支中显式将 `QT_QPA_PLATFORM_PLUGIN_PATH` 恢复至 `PySide6/Qt/plugins` 并清理 `cv2` 字体目录污染；同时在 `scripts/setup/install_linux.sh` 与 `./scripts/run/rgbmocap-cli.sh doctor` 中加入 `libxcb-icccm4`、`libxcb-keysyms1` 等 XCB 动态库的完整性检查；此外 `scripts/run/rgbmocap.sh` 使用 `setdefault` 保留外部传入的 `RGB_MOCAP_DATA` 数据隔离目录。
 
 ---
 
@@ -63,15 +63,15 @@
 - **GPU 与驱动**：NVIDIA GPU（支持 CUDA 12.8，建议 RTX 30 / 40 / 50 系列或数据中心 Ampere/Ada/Hopper GPU）：
   - **显存（VRAM）建议**：8 GiB 可在 `--resource-mode low_vram`（Low Memory 卸载模式）下运行短片段；推荐 **12–24 GiB+** 以启用默认高速路径（Automatic）。
   - **系统内存（RAM）建议**：至少 16 GiB，推荐 **32 GiB+**（Low Memory CPU 卸载及多模型切换会增加主机内存占用）。
-  - **WSL2 特别说明**：WSL2 通过 `/dev/dxg` 半虚拟化暴露 GPU（无 `/dev/nvidia0` 节点属正常现象），CUDA 驱动库位于 `/usr/lib/wsl/lib/libcuda.so.1`。`rgbmocap.sh` 与 `rgbmocap-cli.sh` 已内置自动检测并将 `/usr/lib/wsl/lib` 安全注入 `LD_LIBRARY_PATH`，即使在非登录 Shell / 自动化脚本中也可直接使用 GPU。
+  - **WSL2 特别说明**：WSL2 通过 `/dev/dxg` 半虚拟化暴露 GPU（无 `/dev/nvidia0` 节点属正常现象），CUDA 驱动库位于 `/usr/lib/wsl/lib/libcuda.so.1`。`scripts/run/rgbmocap.sh` 与 `scripts/run/rgbmocap-cli.sh` 已内置自动检测并将 `/usr/lib/wsl/lib` 安全注入 `LD_LIBRARY_PATH`，即使在非登录 Shell / 自动化脚本中也可直接使用 GPU。
 - **磁盘空间规划**：
   - 基础运行时（6 个隔离环境 + Blender 4.5 LTS + 原生 C++ 求解器）：预留至少 **33 GiB** 可用空间；
   - 基础三模型权重（ExMR + FlowHMR + GVHMR 及其插件）：约 **29 GiB**；
   - 若额外安装可选的 MAMMA、PromptHMR、GEM-X 独立运行时与权重，总计约 **72.5 GiB**（不含项目视频与缓存）。
 
-### 2.2 系统依赖与一键安装 (`./install_linux.sh`)
+### 2.2 系统依赖与一键安装 (`./scripts/setup/install_linux.sh`)
 
-在 Debian / Ubuntu 系统上，先确保基础编译、多媒体与图形库已就绪（`install_linux.sh` 也会检查必要工具）：
+在 Debian / Ubuntu 系统上，先确保基础编译、多媒体与图形库已就绪（`scripts/setup/install_linux.sh` 也会检查必要工具）：
 
 ```bash
 sudo apt-get update
@@ -84,11 +84,11 @@ sudo apt-get install -y \
 在仓库根目录执行基础安装脚本：
 
 ```bash
-chmod +x install_linux.sh rgbmocap.sh rgbmocap-cli.sh
-./install_linux.sh
+chmod +x scripts/setup/install_linux.sh scripts/run/rgbmocap.sh scripts/run/rgbmocap-cli.sh
+./scripts/setup/install_linux.sh
 ```
 
-`./install_linux.sh` 会自动完成以下工作（幂等、可重入，不会删除 `models/` 或 `projects/`）：
+`./scripts/setup/install_linux.sh` 会自动完成以下工作（幂等、可重入，不会删除 `models/` 或 `projects/`）：
 1. 安装/复用 `uv` 并拉取精确锁定的 CPython `3.10.22` 与 `3.12.10`；
 2. 构建隔离的 `runtime` (`shared`)、`runtime_gui` (`gui`)、`runtime_flow` (`flow`)、`runtime_hand` (`hand`)、`runtime_htd` (`htd`) 与 `runtime_exmr` (`exmr`) 环境；
 3. 下载并校验 25 个上游辅助资产（`installer/external-assets.json`）及 Blender 4.5 LTS Linux x64（`runtime_character/`）；
@@ -97,7 +97,7 @@ chmod +x install_linux.sh rgbmocap.sh rgbmocap-cli.sh
 
 > **上游功能同步说明（合入 `origin/main`）**：
 > - **PEAR 实时追踪已拆分**：上游已将 PEAR 移至独立的 `RGB MoCap Live` 项目（本仓库不再包含 `mocap/pear/`），仅保留供 MAMMA 使用的 `pear_geocalib` 与相机重力对齐支持；原有 `runtime_pear/` 目录不影响运行（如需清理可手动删除）。
-> - **新增特性**：合入了 **RIFE 4.9** 帧插值、**ViDiHand2** 第一人称手部追踪（Linux 下可通过 `./setup_vidihand2.sh --yes` 一键拉取并准备源码，复用 FlowHMR 运行时）、**UE5 Mannequin** 导出与 **Unreal Live Link / MetaHuman** 流式接口（其中 Unreal Live Link 发送端与 `Setup_UnrealStream.cmd` 为 Windows 专属工具）。
+> - **新增特性**：合入了 **RIFE 4.9** 帧插值、**ViDiHand2** 第一人称手部追踪（Linux 下可通过 `./scripts/setup/setup_vidihand2.sh --yes` 一键拉取并准备源码，复用 FlowHMR 运行时）、**UE5 Mannequin** 导出与 **Unreal Live Link / MetaHuman** 流式接口（其中 Unreal Live Link 发送端与 `Setup_UnrealStream.cmd` 为 Windows 专属工具）。
 
 #### 可选扩展模型运行时安装
 
@@ -105,17 +105,17 @@ chmod +x install_linux.sh rgbmocap.sh rgbmocap-cli.sh
 
 | 可选脚本 | 作用范围 | 额外前提条件 |
 | --- | --- | --- |
-| `./setup_sam31.sh` | 为 ExMR / FlowHMR / GVHMR 启用可选 **SAM 3.1** 多人交互式检测跟踪（`runtime_sam31/`） | 已完成 `./install_linux.sh`；支持原生 `bfloat16` 的 NVIDIA GPU |
-| `./setup_mose3.sh` | 安装 **MoSE3** 物体追踪源码（`third_party/MoSE3/`，非商用许可） | 复用 `runtime_exmr`，无需额外 Python 环境 |
-| `./setup_vidihand2.sh` | 拉取并准备 **ViDiHand2** 第一人称手部/手臂追踪源码（`.setup/vidihand2-source/`） | 需先完成 `./install_linux.sh --algo flow`，复用 `runtime_flow` |
-| `./setup_gemx.sh` | 安装 **GEM-X** (SOMA Native77 骨架) 独立推理环境（`runtime_gemx/`） | 复用 `runtime_exmr` Python 3.12，无需本地 CUDA 编译器 |
-| `./setup_prompthmr.sh` | 安装 **PromptHMR** 多人交互重建环境（`runtime_prompthmr/`，Python 3.11），可选编译 DroidCalib/LieTorch 运动相机扩展 | `nvcc` (CUDA Toolkit 12.8)、GCC/G++，需审阅非商业研究许可 |
-| `./setup_mamma.sh` | 安装 **MAMMA** 多视角同步相机重建环境（`runtime_mamma/`，Python 3.11，本地编译 SAM 2 + `pytorch_sdf` CUDA 算子） | `nvcc` (CUDA Toolkit 12.8)、GCC/G++，需审阅官方许可协议 |
+| `./scripts/setup/setup_sam31.sh` | 为 ExMR / FlowHMR / GVHMR 启用可选 **SAM 3.1** 多人交互式检测跟踪（`runtime_sam31/`） | 已完成 `./scripts/setup/install_linux.sh`；支持原生 `bfloat16` 的 NVIDIA GPU |
+| `./scripts/setup/setup_mose3.sh` | 安装 **MoSE3** 物体追踪源码（`third_party/MoSE3/`，非商用许可） | 复用 `runtime_exmr`，无需额外 Python 环境 |
+| `./scripts/setup/setup_vidihand2.sh` | 拉取并准备 **ViDiHand2** 第一人称手部/手臂追踪源码（`.setup/vidihand2-source/`） | 需先完成 `./scripts/setup/install_linux.sh --algo flow`，复用 `runtime_flow` |
+| `./scripts/setup/setup_gemx.sh` | 安装 **GEM-X** (SOMA Native77 骨架) 独立推理环境（`runtime_gemx/`） | 复用 `runtime_exmr` Python 3.12，无需本地 CUDA 编译器 |
+| `./scripts/setup/setup_prompthmr.sh` | 安装 **PromptHMR** 多人交互重建环境（`runtime_prompthmr/`，Python 3.11），可选编译 DroidCalib/LieTorch 运动相机扩展 | `nvcc` (CUDA Toolkit 12.8)、GCC/G++，需审阅非商业研究许可 |
+| `./scripts/setup/setup_mamma.sh` | 安装 **MAMMA** 多视角同步相机重建环境（`runtime_mamma/`，Python 3.11，本地编译 SAM 2 + `pytorch_sdf` CUDA 算子） | `nvcc` (CUDA Toolkit 12.8)、GCC/G++，需审阅官方许可协议 |
 
 安装完成后，随时可通过诊断命令验证全部组件就绪状态：
 
 ```bash
-./rgbmocap-cli.sh doctor
+./scripts/run/rgbmocap-cli.sh doctor
 ```
 
 ---
@@ -124,18 +124,18 @@ chmod +x install_linux.sh rgbmocap.sh rgbmocap-cli.sh
 
 RGB MoCap **不会随代码分发受版权或许可证保护的人体参数化模型**。此外，模型注册表（`mocap/models.py`）会对模型文件校验 `.receipt.json`（同时绑定文件字节大小、`mtime_ns` 时间戳与预期 SHA-256 哈希）。
 
-> **重要提示**：请始终通过 `./rgbmocap-cli.sh models download`、`./rgbmocap-cli.sh models import` 或 GUI 内的 **Model Manager** 管理权重，**切勿直接手动 `cp`/`mv` 覆盖 `models/` 下的文件**，否则因缺少或失配 `.receipt.json` 会被判定为 `MISSING`。
+> **重要提示**：请始终通过 `./scripts/run/rgbmocap-cli.sh models download`、`./scripts/run/rgbmocap-cli.sh models import` 或 GUI 内的 **Model Manager** 管理权重，**切勿直接手动 `cp`/`mv` 覆盖 `models/` 下的文件**，否则因缺少或失配 `.receipt.json` 会被判定为 `MISSING`。
 
 #### 第一步：查看模型清单与自动下载公开权重
 
 ```bash
 # 查看全部模型或指定管线（exmr / flow / gvhmr / sam31 / gemx / prompthmr / mamma）的状态
-./rgbmocap-cli.sh models list --group exmr
+./scripts/run/rgbmocap-cli.sh models list --group exmr
 
 # 自动下载指定管线的所有公开权重（自动生成 .receipt.json）
-./rgbmocap-cli.sh models download --for exmr
-./rgbmocap-cli.sh models download --for gvhmr
-./rgbmocap-cli.sh models download --for flow
+./scripts/run/rgbmocap-cli.sh models download --for exmr
+./scripts/run/rgbmocap-cli.sh models download --for gvhmr
+./scripts/run/rgbmocap-cli.sh models download --for flow
 ```
 
 #### 第二步：手动申请并导入受限许可模型（MPI-IS & Hugging Face Gated）
@@ -147,79 +147,79 @@ RGB MoCap **不会随代码分发受版权或许可证保护的人体参数化�
    - 在下载页选择 **"Download SMPL-X v1.1 (NPZ+PKL, 830 MB)"** 下载 `models_smplx_v1_1.zip`（注意：不要选 SMPL-X 2020 或 removed-head-bun 版本）；
    - 解压后找到 `models/smplx/SMPLX_NEUTRAL.npz`，执行导入：
      ```bash
-     ./rgbmocap-cli.sh models import smplx /path/to/models/smplx/SMPLX_NEUTRAL.npz
+     ./scripts/run/rgbmocap-cli.sh models import smplx /path/to/models/smplx/SMPLX_NEUTRAL.npz
      ```
 
 2. **MANO v1.2 Right Hand (`mano_right`，ExMR / GVHMR HandFlow 必需)**
    - 访问 [https://mano.is.tue.mpg.de/](https://mano.is.tue.mpg.de/) 注册并下载 `mano_v1_2.zip`；
    - 解压后找到 `mano_v1_2/models/MANO_RIGHT.pkl`，执行导入：
      ```bash
-     ./rgbmocap-cli.sh models import mano_right /path/to/mano_v1_2/models/MANO_RIGHT.pkl
+     ./scripts/run/rgbmocap-cli.sh models import mano_right /path/to/mano_v1_2/models/MANO_RIGHT.pkl
      ```
 
 3. **AMASS SMPL+H Neutral (`smplh`，FlowHMR 必需)**
    - 在 MANO 官网下载标注为 **"Extended SMPL+H model (used in AMASS project)"** 的 `smplh.tar.xz`（16 个形状主成分版本）；
    - 解压后选择 `smplh/neutral/model.npz`，执行导入：
      ```bash
-     ./rgbmocap-cli.sh models import smplh /path/to/smplh/neutral/model.npz
+     ./scripts/run/rgbmocap-cli.sh models import smplh /path/to/smplh/neutral/model.npz
      ```
 
 4. **SMPL Neutral (`smpl`，仅 PromptHMR 必需)**
    - 访问 [https://smpl.is.tue.mpg.de/](https://smpl.is.tue.mpg.de/) 下载标准中性模型 `SMPL_NEUTRAL.pkl`，执行导入：
      ```bash
-     ./rgbmocap-cli.sh models import smpl /path/to/SMPL_NEUTRAL.pkl
+     ./scripts/run/rgbmocap-cli.sh models import smpl /path/to/SMPL_NEUTRAL.pkl
      ```
 
 5. **Meta SAM 3D Body (`flow_sam`, `flow_sam_config`, `flow_mhr`，ExMR 与 FlowHMR 必需) 及 VGGT-Omega (`flow_vggt`，FlowHMR 运动相机必需)**
    - 在 Hugging Face 登录并申请访问 [facebook/sam-3d-body-dinov3](https://huggingface.co/facebook/sam-3d-body-dinov3)（固定提交 `11aaa346c7204874a1cbafe3d39a979080b2c55a`）与 [facebook/VGGT-Omega](https://huggingface.co/facebook/VGGT-Omega)；
    - 下载对应单文件后分别导入（导入器会严格校验 SHA-256 并原子写入 `.receipt.json`）：
      ```bash
-     ./rgbmocap-cli.sh models import flow_sam        /path/to/model.ckpt
-     ./rgbmocap-cli.sh models import flow_sam_config /path/to/model_config.yaml
-     ./rgbmocap-cli.sh models import flow_mhr        /path/to/mhr_model.pt
-     ./rgbmocap-cli.sh models import flow_vggt       /path/to/vggt_omega_1b_512.pt
+     ./scripts/run/rgbmocap-cli.sh models import flow_sam        /path/to/model.ckpt
+     ./scripts/run/rgbmocap-cli.sh models import flow_sam_config /path/to/model_config.yaml
+     ./scripts/run/rgbmocap-cli.sh models import flow_mhr        /path/to/mhr_model.pt
+     ./scripts/run/rgbmocap-cli.sh models import flow_vggt       /path/to/vggt_omega_1b_512.pt
      ```
 
-导入完成后再次运行 `./rgbmocap-cli.sh models list --group exmr`，确认所有必需项均显示为 `READY`。
+导入完成后再次运行 `./scripts/run/rgbmocap-cli.sh models list --group exmr`，确认所有必需项均显示为 `READY`。
 
 ---
 
 ## 3. 启动方式：桌面 GUI、WSLg / Xvfb 冒烟测试与无头服务器 CLI
 
-### 3.1 桌面 GUI 启动 (`./rgbmocap.sh`)
+### 3.1 桌面 GUI 启动 (`./scripts/run/rgbmocap.sh`)
 
 在具备图形界面的 Linux 桌面（X11 或 Wayland）下直接启动：
 
 ```bash
-./rgbmocap.sh
+./scripts/run/rgbmocap.sh
 ```
 
-`rgbmocap.sh` 的平台自动处理行为：
+`scripts/run/rgbmocap.sh` 的平台自动处理行为：
 - 若用户显式设置了 `QT_QPA_PLATFORM`，原样保留；
 - 若检测到 `DISPLAY`，默认使用 `QT_QPA_PLATFORM=xcb`（X11 / XWayland 对 OpenGL 4.3 `QOpenGLWidget` 兼容性最佳）；
 - 若仅存在 `WAYLAND_DISPLAY`，使用 `QT_QPA_PLATFORM=wayland`；
-- 若未检测到任何显示服务，会给出清晰的虚拟显示（`xvfb-run`）或无头 CLI（`./rgbmocap-cli.sh`）指引并安全退出，避免 Qt 直接触发 `SIGABRT`。
+- 若未检测到任何显示服务，会给出清晰的虚拟显示（`xvfb-run`）或无头 CLI（`./scripts/run/rgbmocap-cli.sh`）指引并安全退出，避免 Qt 直接触发 `SIGABRT`。
 
 #### WSLg 与无头虚拟帧缓冲（Xvfb）GUI 冒烟测试
 
 - **Windows 11 WSLg 桌面**：通常默认已挂载 `/mnt/wslg`；若非登录子 Shell 中未继承 `DISPLAY`，可显式指定：
   ```bash
-  DISPLAY=:0 ./rgbmocap.sh
+  DISPLAY=:0 ./scripts/run/rgbmocap.sh
   ```
 - **无显示器服务器上的 Xvfb 完整界面与 OpenGL 4.3 冒烟截图**（使用 Mesa `llvmpipe` 软件光栅化运行 GL 4.3 Compute Shader）：
   ```bash
-  xvfb-run -a -s "-screen 0 1600x900x24" ./rgbmocap.sh \
+  xvfb-run -a -s "-screen 0 1600x900x24" ./scripts/run/rgbmocap.sh \
     --smoke-screenshot /tmp/rgbmocap_gui_smoke.png \
     --smoke-report /tmp/rgbmocap_startup_report.json
   ```
 - **纯 Offscreen 快速启动自检**（自动降级跳过 3D OpenGL 视口渲染）：
   ```bash
-  QT_QPA_PLATFORM=offscreen ./rgbmocap.sh --smoke-screenshot /tmp/rgbmocap_offscreen.png
+  QT_QPA_PLATFORM=offscreen ./scripts/run/rgbmocap.sh --smoke-screenshot /tmp/rgbmocap_offscreen.png
   ```
 
-#### MacBook 原生屏幕共享与浏览器免客户端远程桌面 (`./rgbmocap-vnc.sh`)
+#### MacBook 原生屏幕共享与浏览器免客户端远程桌面 (`./scripts/web/rgbmocap-vnc.sh`)
 
-针对使用 **MacBook** 远程连接 Linux / WSL2 GPU 服务器的场景，仓库内置了专为 macOS **屏幕共享（`Screen Sharing.app` / Finder `⌘ + K`）** 与 **noVNC 浏览器直连** 双重调优的远程桌面管理脚本 `./rgbmocap-vnc.sh`：
+针对使用 **MacBook** 远程连接 Linux / WSL2 GPU 服务器的场景，仓库内置了专为 macOS **屏幕共享（`Screen Sharing.app` / Finder `⌘ + K`）** 与 **noVNC 浏览器直连** 双重调优的远程桌面管理脚本 `./scripts/web/rgbmocap-vnc.sh`：
 - **macOS `Screen Sharing.app` 100% 协议兼容**：显式启用经典 **`VncAuth`（24-bit `rgb888` 真彩色、`-UseBlacklist=0`、`-AcceptSetDesktopSize=0`、`-AlwaysShared -DisconnectClients=0`、`1920x1080`）**——既避免了 `TLSVnc`/`VeNCrypt` 与 `ExtendedDesktopSize` 兼容问题，也彻底消除了 macOS 屏幕共享采用“双连接先探测（`RFB 003.003` probe）再认证”机制触发 TigerVNC 默认 `BlacklistThreshold=5` 返回 `sec_type=0 (Too many security failures)` 从而报错 **“远程电脑上的软件似乎与此‘屏幕共享’版本不兼容”** 的问题；
 - **内置 `noVNC` 浏览器零配置直连（`:6080`）**：当系统安装有 `novnc` 与 `websockify` 时自动同步暴露 `http://<IP>:6080/vnc.html?autoconnect=true&resize=scale`，无需任何客户端即可在 Safari / Chrome 中直接进入桌面；
 - 自动配置 Openbox 窗口管理器、双向剪贴板同步（`vncconfig` + `autocutsel`）、中日韩字体支持（`fonts-noto-cjk` / `fonts-wqy-microhei`）及 **OpenGL >= 4.3 Core Profile**（WSL2 下自动启用 `GALLIUM_DRIVER=d3d12` 调用 NVIDIA GPU 硬件加速 OpenGL 4.6 Core，原生无头服务器回退至 Mesa `llvmpipe` OpenGL 4.5 Core）。
@@ -231,15 +231,15 @@ sudo apt-get install -y tigervnc-standalone-server tigervnc-common tigervnc-tool
   novnc websockify
 
 # 启动或管理远程桌面（默认 :1 -> RFB TCP 5901 + noVNC HTTP 6080，默认仅绑定 127.0.0.1；首次自动生成随机 8 位 VNC 密码）
-./rgbmocap-vnc.sh start          # 默认绑定 127.0.0.1（推荐配合 SSH 端口转发）；局域网/Tailscale 直连请加 --listen-all
-./rgbmocap-vnc.sh status         # 查看运行状态、OpenGL 4.3+ 渲染器与双通道连接地址
-./rgbmocap-vnc.sh restart        # 重启 VNC 与 noVNC 会话
-./rgbmocap-vnc.sh stop           # 停止 VNC 与 noVNC 会话
-VNC_PASSWORD='your8chr' ./rgbmocap-vnc.sh passwd   # 修改 8 位 VNC 专用密码（保存在 ~/.vnc/passwd, 权限 600）
+./scripts/web/rgbmocap-vnc.sh start          # 默认绑定 127.0.0.1（推荐配合 SSH 端口转发）；局域网/Tailscale 直连请加 --listen-all
+./scripts/web/rgbmocap-vnc.sh status         # 查看运行状态、OpenGL 4.3+ 渲染器与双通道连接地址
+./scripts/web/rgbmocap-vnc.sh restart        # 重启 VNC 与 noVNC 会话
+./scripts/web/rgbmocap-vnc.sh stop           # 停止 VNC 与 noVNC 会话
+VNC_PASSWORD='your8chr' ./scripts/web/rgbmocap-vnc.sh passwd   # 修改 8 位 VNC 专用密码（保存在 ~/.vnc/passwd, 权限 600）
 
 # 网络绑定显式覆盖：
-./rgbmocap-vnc.sh restart --localhost    # 仅允许 SSH 隧道本地转发 (127.0.0.1:5901 / 6080，默认)
-./rgbmocap-vnc.sh restart --listen-all   # 允许 Tailscale / 局域网直连 (0.0.0.0:5901 / 6080，受 VncAuth 密码保护)
+./scripts/web/rgbmocap-vnc.sh restart --localhost    # 仅允许 SSH 隧道本地转发 (127.0.0.1:5901 / 6080，默认)
+./scripts/web/rgbmocap-vnc.sh restart --listen-all   # 允许 Tailscale / 局域网直连 (0.0.0.0:5901 / 6080，受 VncAuth 密码保护)
 ```
 
 在 **MacBook** 上连接（支持两种方式）：
@@ -248,11 +248,11 @@ VNC_PASSWORD='your8chr' ./rgbmocap-vnc.sh passwd   # 修改 8 位 VNC 专用密�
 3. **Safari / Chrome 浏览器一键直连（noVNC，需 `--listen-all`）**：直接打开 `http://<Tailscale或局域网IP>:6080/vnc.html?autoconnect=true&resize=scale`，输入 VNC 专用密码即可进入完整的 RGB MoCap 1080p 硬件加速桌面；
 4. 若在远程桌面内关闭了主程序窗口，桌面不会断开——在空白桌面处**右键单击**即可通过菜单重新打开 **Launch RGB MoCap**、终端或 `doctor` 体检。
 
-#### 单应用 Web Kiosk & 统一单端口门户：KasmVNC 主力 + Selkies 可选 (`./rgbmocap-web.sh`)
+#### 单应用 Web Kiosk & 统一单端口门户：KasmVNC 主力 + Selkies 可选 (`./scripts/web/rgbmocap-web.sh`)
 
-若你希望直接在浏览器里获得接近原生客户端的**单应用无边框体验**（窗口随浏览器动态缩放、内置上传/下载桥接），可以使用 `./rgbmocap-web.sh` 作为 `./rgbmocap-vnc.sh` 的互补方案。它对上游 UI **零重写**（不修改任何 `mocap/*.py`），通过 Openbox 规则让 `RGB MoCap*` 主窗口自动 `decor=no` / `maximized=yes` 并使弹出对话框保持有边框居中显示（`decor=yes`），同时默认启用自签名 **HTTPS** 与 `0600` 权限凭据（`~/.rgbmocap-web/password` 与 `kasmpasswd`，默认用户名 `rgbmocap`）。
+若你希望直接在浏览器里获得接近原生客户端的**单应用无边框体验**（窗口随浏览器动态缩放、内置上传/下载桥接），可以使用 `./scripts/web/rgbmocap-web.sh` 作为 `./scripts/web/rgbmocap-vnc.sh` 的互补方案。它对上游 UI **零重写**（不修改任何 `mocap/*.py`），通过 Openbox 规则让 `RGB MoCap*` 主窗口自动 `decor=no` / `maximized=yes` 并使弹出对话框保持有边框居中显示（`decor=yes`），同时默认启用自签名 **HTTPS** 与 `0600` 权限凭据（`~/.rgbmocap-web/password` 与 `kasmpasswd`，默认用户名 `rgbmocap`）。
 
-| 特性 | `./rgbmocap-vnc.sh`（TigerVNC + noVNC） | `./rgbmocap-web.sh`（默认 KasmVNC） | `./rgbmocap-web.sh --backend selkies` |
+| 特性 | `./scripts/web/rgbmocap-vnc.sh`（TigerVNC + noVNC） | `./scripts/web/rgbmocap-web.sh`（默认 KasmVNC） | `./scripts/web/rgbmocap-web.sh --backend selkies` |
 | :--- | :--- | :--- | :--- |
 | 默认显示号 / 端口 | `:1` / RFB `5901` + noVNC `6080` | `:2` / Web `6901` + File Bridge `6902`（`--single-port`: `6900`） | `:3` / Web `8080` + File Bridge `8081`（`--single-port`: `8079`） |
 | 主要客户端 | macOS 屏幕共享（`⌘ + K`）与 noVNC | 浏览器直连（`--single-port` Cookie 登录兼容 Safari / Chromium / Firefox） | 浏览器直连（现代 `selkies` WebSockets / `--webrtc`；兼容旧版 `selkies-gstreamer`） |
@@ -272,11 +272,11 @@ VNC_PASSWORD='your8chr' ./rgbmocap-vnc.sh passwd   # 修改 8 位 VNC 专用密�
 
 ```bash
 # 预览安装计划（不修改系统）
-./rgbmocap-web.sh install-deps --backend kasmvnc --dry-run
+./scripts/web/rgbmocap-web.sh install-deps --backend kasmvnc --dry-run
 
 # 一键安装 KasmVNC / Selkies / both 及 Openbox 等基础依赖
-./rgbmocap-web.sh install-deps --backend kasmvnc --kasmvnc-version 1.5.2 --yes
-./rgbmocap-web.sh install-deps --backend both --yes
+./scripts/web/rgbmocap-web.sh install-deps --backend kasmvnc --kasmvnc-version 1.5.2 --yes
+./scripts/web/rgbmocap-web.sh install-deps --backend both --yes
 ```
 
 若需手动安装，也可执行：
@@ -293,35 +293,35 @@ sudo apt-get update && sudo apt-get install -y \
 
 ```bash
 # 检查主机工具、后端、GPU 渲染配置、磁盘余量与安装建议
-./rgbmocap-web.sh doctor
+./scripts/web/rgbmocap-web.sh doctor
 
 # 启动单端口统一 Web Studio（推荐，只需转发一个端口 6900）
-./rgbmocap-web.sh start --single-port
-./rgbmocap-web.sh start --single-port --portal-port 6900 --listen-all
+./scripts/web/rgbmocap-web.sh start --single-port
+./scripts/web/rgbmocap-web.sh start --single-port --portal-port 6900 --listen-all
 
 # 传统双端口模式与常用选项
-./rgbmocap-web.sh start                   # 默认 KasmVNC (:2, 6901 + 文件桥 6902)
-./rgbmocap-web.sh start --http            # 关闭 TLS，改用明文 HTTP
-./rgbmocap-web.sh start --hw3d            # 仅限已确认 AMD/Intel DRI3 的主机开启 KasmVNC 硬件 3D
-./rgbmocap-web.sh start --no-files        # 禁用内置文件收发桥
-./rgbmocap-web.sh start --no-audio        # 禁用隔离 PulseAudio null sink (rgbmocap_out)
-./rgbmocap-web.sh start --foreground      # 前台运行（供 Docker / systemd 托管）
-./rgbmocap-web.sh start --dry-run         # 仅校验配置并打印计划命令与地址，不落盘不启动
+./scripts/web/rgbmocap-web.sh start                   # 默认 KasmVNC (:2, 6901 + 文件桥 6902)
+./scripts/web/rgbmocap-web.sh start --http            # 关闭 TLS，改用明文 HTTP
+./scripts/web/rgbmocap-web.sh start --hw3d            # 仅限已确认 AMD/Intel DRI3 的主机开启 KasmVNC 硬件 3D
+./scripts/web/rgbmocap-web.sh start --no-files        # 禁用内置文件收发桥
+./scripts/web/rgbmocap-web.sh start --no-audio        # 禁用隔离 PulseAudio null sink (rgbmocap_out)
+./scripts/web/rgbmocap-web.sh start --foreground      # 前台运行（供 Docker / systemd 托管）
+./scripts/web/rgbmocap-web.sh start --dry-run         # 仅校验配置并打印计划命令与地址，不落盘不启动
 
 # 启用 File Bridge 可选云端同步钩子（POST /api/archive-sync）
-./rgbmocap-web.sh start --single-port \
+./scripts/web/rgbmocap-web.sh start --single-port \
   --sync-drive-root /content/drive/MyDrive/RGBMocap \
   --rclone-remote gdrive:RGBMocapExports
 
 # 切换可选 Selkies 后端（:3，默认单端口 8079 / 双端口 8080 + 8081；可加 --webrtc）
-./rgbmocap-web.sh start --backend selkies --single-port
-./rgbmocap-web.sh start --backend selkies --webrtc
+./scripts/web/rgbmocap-web.sh start --backend selkies --single-port
+./scripts/web/rgbmocap-web.sh start --backend selkies --webrtc
 
 # 会话管理与密码更新（支持 WEB_PASSWORD 环境变量或终端交互输入）
-./rgbmocap-web.sh status
-./rgbmocap-web.sh restart
-./rgbmocap-web.sh stop
-./rgbmocap-web.sh passwd
+./scripts/web/rgbmocap-web.sh status
+./scripts/web/rgbmocap-web.sh restart
+./scripts/web/rgbmocap-web.sh stop
+./scripts/web/rgbmocap-web.sh passwd
 ```
 
 **本地 SSH 隧道访问示例**（保持默认 `--localhost` 绑定）：
@@ -344,7 +344,7 @@ ssh -L 6901:127.0.0.1:6901 -L 6902:127.0.0.1:6902 user@<server-ip>
 
 #### 云端 GPU 容器部署 (`Dockerfile` & `docker-compose.yml`)
 
-仓库根目录提供基于 `nvidia/cuda:12.8.0-runtime-ubuntu24.04` 的开箱镜像定义，默认启动单端口 Web Studio（`CMD ["./rgbmocap-web.sh", "start", "--single-port", "--listen-all", "--foreground"]`）：
+仓库根目录提供基于 `nvidia/cuda:12.8.0-runtime-ubuntu24.04` 的开箱镜像定义，默认启动单端口 Web Studio（`CMD ["./scripts/web/rgbmocap-web.sh", "start", "--single-port", "--listen-all", "--foreground"]`）：
 
 ```bash
 # 构建并启动（docker-compose.yml 默认 shm_size: 8gb、端口 6900:6900、挂载 ./data:/data、NVIDIA GPU 全量直通）
@@ -363,27 +363,27 @@ docker build \
 
 ---
 
-#### 监视目录无人值守批量队列 (`./rgbmocap-watch.sh`)
+#### 监视目录无人值守批量队列 (`./scripts/run/rgbmocap-watch.sh`)
 
-针对“把一批视频丢进 `uploads/inbox/` 就自动跑完动捕、导出并通知”的场景，新增纯标准库守护进程 `tools/watch_queue.py` 与管理脚本 `./rgbmocap-watch.sh`（PID/日志默认位于 `${WATCH_DIR:-$HOME/.rgbmocap-web/watch}`）：
+针对“把一批视频丢进 `uploads/inbox/` 就自动跑完动捕、导出并通知”的场景，新增纯标准库守护进程 `tools/watch_queue.py` 与管理脚本 `./scripts/run/rgbmocap-watch.sh`（PID/日志默认位于 `${WATCH_DIR:-$HOME/.rgbmocap-web/watch}`）：
 
 ```bash
 # 后台启动监视队列（默认监视 <data-root>/uploads/inbox -> <data-root>/exports/batch）
-./rgbmocap-watch.sh start --model flowhmr --correct-contacts --export-bvh
+./scripts/run/rgbmocap-watch.sh start --model flowhmr --correct-contacts --export-bvh
 
 # 附带 Webhook 通知与空闲钩子（无 shell=True）
 WATCH_WEBHOOK_URL="https://open.feishu.cn/open-apis/bot/v2/hook/..." \
 WATCH_WEBHOOK_FORMAT=feishu \
-./rgbmocap-watch.sh start \
+./scripts/run/rgbmocap-watch.sh start \
   --model flowhmr --correct-contacts \
   --webhook-format feishu \
   --on-idle-cmd "python3 tools/colab_sync.py sync-output /data/exports/batch --drive-root /content/drive/MyDrive/RGBMocap"
 
 # 单次处理、状态查看、日志与停止
-./rgbmocap-watch.sh once --settle-seconds 0 --model gvhmr --dry-run
-./rgbmocap-watch.sh status
-./rgbmocap-watch.sh logs 100
-./rgbmocap-watch.sh stop
+./scripts/run/rgbmocap-watch.sh once --settle-seconds 0 --model gvhmr --dry-run
+./scripts/run/rgbmocap-watch.sh status
+./scripts/run/rgbmocap-watch.sh logs 100
+./scripts/run/rgbmocap-watch.sh stop
 ```
 
 核心特性与参数：
@@ -396,11 +396,11 @@ WATCH_WEBHOOK_FORMAT=feishu \
 
 ---
 
-### 3.2 统一无头服务器 CLI 完整指南 (`./rgbmocap-cli.sh`)
+### 3.2 统一无头服务器 CLI 完整指南 (`./scripts/run/rgbmocap-cli.sh`)
 
-`./rgbmocap-cli.sh` 无需任何 X11 / Wayland / OpenGL 显示服务器即可在纯 SSH 终端、Docker 容器或 Slurm/云端 GPU 节点上完成环境诊断、模型管理与端到端 3D 动作捕捉导出。底层通过隔离模式（`-I -X utf8`）启动 `tools/linux_cli.py`，并**直接透传全部上游 `cli_boot.py` 子命令**（`check`、`reconstruct`、`correct`、`contacts`、`face`、`character`、`export`、`project`、`prepare-preview`、`preview`、`reference-fbx`、`stream`、`batch`、`open`，亦可用显式 `./rgbmocap-cli.sh upstream <args...>`，详见 [docs/CLI.md](CLI.md)）。
+`./scripts/run/rgbmocap-cli.sh` 无需任何 X11 / Wayland / OpenGL 显示服务器即可在纯 SSH 终端、Docker 容器或 Slurm/云端 GPU 节点上完成环境诊断、模型管理与端到端 3D 动作捕捉导出。底层通过隔离模式（`-I -X utf8`）启动 `tools/linux_cli.py`，并**直接透传全部上游 `cli_boot.py` 子命令**（`check`、`reconstruct`、`correct`、`contacts`、`face`、`character`、`export`、`project`、`prepare-preview`、`preview`、`reference-fbx`、`stream`、`batch`、`open`，亦可用显式 `./scripts/run/rgbmocap-cli.sh upstream <args...>`，详见 [docs/CLI.md](CLI.md)）。
 
-此外，`./rgbmocap-cli.sh run` 新增以下直达参数（当指定 `gemx`、`soma_x`、`vggt_commercial` 或进阶接触选项时会自动路由至上游 `cli_boot.py`）：
+此外，`./scripts/run/rgbmocap-cli.sh run` 新增以下直达参数（当指定 `gemx`、`soma_x`、`vggt_commercial` 或进阶接触选项时会自动路由至上游 `cli_boot.py`）：
 - `--model` 现支持 `exmr` / `gvhmr` / `flow` (`flowhmr`) / `gemx` / `prompthmr` (`phmr`) / `sambody4d`；
 - `--body-model {smplh,soma_x}`、`--camera-model {vggt_omega,vggt_commercial}`、`--no-hamer`（FlowHMR）、`--gemx-smoothing {off,weak,normal,strong}`（GEM-X）；
 - `--body-contact`、`--hand-floor-guard`、`--knee-pin`、`--stay-in-place`、`--finger-smoothing`（配合 `--correct-contacts` / `--correction-preset` / `--hand-lock`）；
@@ -411,10 +411,10 @@ WATCH_WEBHOOK_FORMAT=feishu \
 
 ```bash
 # 人类可读终端报告
-./rgbmocap-cli.sh doctor
+./scripts/run/rgbmocap-cli.sh doctor
 
 # 机器可读 JSON 输出（适合 CI / 自动化运维脚本）
-./rgbmocap-cli.sh doctor --json
+./scripts/run/rgbmocap-cli.sh doctor --json
 ```
 
 检查项涵盖：OS / WSL2 / `/usr/lib/wsl/lib` 状态、`torch.cuda` 显卡型号、可用显存与矩阵乘实测、`ffmpeg`/`ffprobe`、无头 `blender --version`、`_motion_correction` C++ 求解器版本、`Qt6 xcb` 共享库与 `dlopen` 检查、`shared`/`gui`/`flow`/`hand`/`htd`/`exmr` 全部 6 个隔离 Profile 的子进程 `activate()` 校验、`.setup/git-runtime-state.json` 与 `SETUP_RECEIPT.json` 哈希一致性、各模型权重就绪统计，以及新增的：
@@ -425,15 +425,15 @@ WATCH_WEBHOOK_FORMAT=feishu \
 
 ```bash
 # 列出全部模型或按组筛选（支持 --json）
-./rgbmocap-cli.sh models list
-./rgbmocap-cli.sh models list --group gvhmr
+./scripts/run/rgbmocap-cli.sh models list
+./scripts/run/rgbmocap-cli.sh models list --group gvhmr
 
 # 下载指定模型 key，或按管线批量下载全部公开权重
-./rgbmocap-cli.sh models download yolo exmr exmr_config
-./rgbmocap-cli.sh models download --for exmr
+./scripts/run/rgbmocap-cli.sh models download yolo exmr exmr_config
+./scripts/run/rgbmocap-cli.sh models download --for exmr
 
 # 校验并原子导入手动下载的受限模型文件（自动生成 .receipt.json）
-./rgbmocap-cli.sh models import smplx /data/downloads/SMPLX_NEUTRAL.npz
+./scripts/run/rgbmocap-cli.sh models import smplx /data/downloads/SMPLX_NEUTRAL.npz
 ```
 
 #### (3) 端到端无头 3D 动作捕捉与导出 (`run`)
@@ -441,7 +441,7 @@ WATCH_WEBHOOK_FORMAT=feishu \
 **常用示例 1：使用默认推荐模型 ExMR（含手指追踪 + 物理地面接触修正 + 导出 FBX 与 BVH）**
 
 ```bash
-./rgbmocap-cli.sh run \
+./scripts/run/rgbmocap-cli.sh run \
   --video /data/videos/dance.mp4 \
   --model exmr \
   --start 0.0 --end 8.0 \
@@ -454,7 +454,7 @@ WATCH_WEBHOOK_FORMAT=feishu \
 **常用示例 2：运动相机视频 + FlowHMR 高精度重建 + 低显存模式 + 导出便携式 Blender 4.5 工程包与 3ds Max Biped BVH**
 
 ```bash
-./rgbmocap-cli.sh run \
+./scripts/run/rgbmocap-cli.sh run \
   --video /data/videos/handheld_shot.mp4 \
   --model flow \
   --moving-camera \
@@ -471,7 +471,7 @@ WATCH_WEBHOOK_FORMAT=feishu \
 **常用示例 3：使用 GVHMR（可选开启 HTD 时序优化、FootMR 脚踝优化与 HandFlow 手指重建）**
 
 ```bash
-./rgbmocap-cli.sh run \
+./scripts/run/rgbmocap-cli.sh run \
   --video /data/videos/backflip.mp4 \
   --model gvhmr \
   --htd-refine --footmr --handflow \
@@ -489,7 +489,7 @@ WATCH_WEBHOOK_FORMAT=feishu \
 | `--body-model` / `--camera-model` | （FlowHMR）`--body-model {smplh,soma_x}`；`--camera-model {vggt_omega,vggt_commercial}`；另支持 `--no-hamer` |
 | `--gemx-smoothing` | （GEM-X）可选时序平滑预设：`off`（默认）/ `weak` / `normal` / `strong` |
 | `--start` / `--end` | 视频裁剪起止秒数（默认 `0.0` 至视频末尾，片段需至少包含 4 帧） |
-| `--project <dir>` | 指定项目工作区目录（省略则保存在 `projects/<视频名>_<hash>_project/`；生成的项目可直接用 `./rgbmocap.sh --project <dir>` 在桌面 GUI 中打开复查） |
+| `--project <dir>` | 指定项目工作区目录（省略则保存在 `projects/<视频名>_<hash>_project/`；生成的项目可直接用 `./scripts/run/rgbmocap.sh --project <dir>` 在桌面 GUI 中打开复查） |
 | `--moving-camera` | 启用运动相机估计（ExMR 启用 SimpleVO；FlowHMR 启用 VGGT-Omega / VGGT-Commercial；PromptHMR 启用 DroidCalib / Metric3D） |
 | `--resource-mode` | `auto`（默认，按剩余显存自动路由并保留安全余量）、`low_vram` / `low_memory`（启用 CPU 权重加载/分块卸载）、`throughput`（解除 PyTorch 显存分配上限，保留实际 OOM 自动回退） |
 | `--correct-contacts` | 启用基于原生 C++ `_motion_correction` 求解器的足底/手掌物理防滑接触修正（可配合 `--correction-preset {weak,normal,strong}`、`--correction-mode {flat,multi_level}`、`--hand-lock`、`--body-contact`、`--hand-floor-guard`、`--knee-pin`、`--stay-in-place`、`--finger-smoothing`、`--floor <Y>`） |
@@ -500,21 +500,21 @@ WATCH_WEBHOOK_FORMAT=feishu \
 
 ---
 
-## 4. Google Colab 单包缓存扩展 (`colab_deploy.sh` & `tools/colab_sync.py`)
+## 4. Google Colab 单包缓存扩展 (`scripts/cloud/colab_deploy.sh` & `tools/colab_sync.py`)
 
-`colab_deploy.sh` 与 `tools/colab_sync.py` 坚持 Google Drive **零散装小文件**原则（运行时存为 `cache/rt_<module>_<hash8>.tar.zst`，权重存为 `weights/weights_<pack>.tar`），现已扩展覆盖全部上游及社区可选算法：
+`scripts/cloud/colab_deploy.sh` 与 `tools/colab_sync.py` 坚持 Google Drive **零散装小文件**原则（运行时存为 `cache/rt_<module>_<hash8>.tar.zst`，权重存为 `weights/weights_<pack>.tar`），现已扩展覆盖全部上游及社区可选算法：
 
 - **新增算法名**：`flow_soma`（别名 `soma_x`）、`mose3`、`gemx`、`prompthmr`（别名 `phmr`）、`mamma`、`vidihand2`（与原有 `flow` / `flowhmr`、`exmr`、`gvhmr`、`gvhmr-core`、`sam31`、`sambody4d`、`shared`、`base`、`gui`、`all` 并列）；
 - **新增权重包开关 `--with-vggt-commercial`**：可为 `flow` 或 `flow_soma` 额外打包/同步 `vggt_commercial` 权重包（`flow_vggt_commercial`）；
-- **ViDiHand2 Linux 安装脚本**：`./setup_vidihand2.sh [--yes|--accept-licenses]` 自动拉取固定版本的 ViDiHand2 源码至 `.setup/vidihand2-source/` 并复用 `runtime_flow`，可单独执行或由 `colab_deploy.sh --algo vidihand2` 触发；
+- **ViDiHand2 Linux 安装脚本**：`./scripts/setup/setup_vidihand2.sh [--yes|--accept-licenses]` 自动拉取固定版本的 ViDiHand2 源码至 `.setup/vidihand2-source/` 并复用 `runtime_flow`，可单独执行或由 `scripts/cloud/colab_deploy.sh --algo vidihand2` 触发；
 - `--dry-run` 严格只打印 `plan` 而不创建任何数据目录。
 
 ```bash
 # 仅预览 FlowHMR SOMA-X + VGGT-Commercial 同步计划（不落盘）
-bash colab_deploy.sh --algo flow_soma --with-vggt-commercial --drive-root /content/drive/MyDrive/RGBMocap --dry-run
+bash scripts/cloud/colab_deploy.sh --algo flow_soma --with-vggt-commercial --drive-root /content/drive/MyDrive/RGBMocap --dry-run
 
 # 一键部署多算法组合（支持逗号分隔或重复 --algo）
-bash colab_deploy.sh --algo exmr,sam31,mose3 --drive-root /content/drive/MyDrive/RGBMocap
+bash scripts/cloud/colab_deploy.sh --algo exmr,sam31,mose3 --drive-root /content/drive/MyDrive/RGBMocap
 ```
 
 ---
@@ -527,7 +527,7 @@ bash colab_deploy.sh --algo exmr,sam31,mose3 --drive-root /content/drive/MyDrive
    - 对全部 `*.sh` 与 `scripts/*.sh` 执行 `bash -n` 语法检查与 `shellcheck -S error`；
    - 校验关键脚本、文档、容器文件与工作流的 **LF** 换行符（无 `\r`）；
    - 校验 `.agents/skills/rgbmocap-ops/SKILL.md` 的 YAML frontmatter（`name` / `description`）以及 `README.md` 全部本地相对链接可达；
-   - 校验 `colab_deploy.sh --dry-run`（`flow`、`flow_soma`、`mose3`、`gemx`）不会意外创建数据目录。
+   - 校验 `scripts/cloud/colab_deploy.sh --dry-run`（`flow`、`flow_soma`、`mose3`、`gemx`）不会意外创建数据目录。
 2. **`python-tests`**（Python 3.10）：
    - 运行全部 Linux 移植测试模块：`test_linux_port_fixes.py`、`test_web_kiosk.py`、`test_web_portal_and_gpu_diag.py`、`test_file_bridge_and_watch.py`、`test_colab_sync_and_cli.py`、`test_sambody4d.py`、`test_sambody4d_to_project.py`；
    - 运行上游 CPU 安全回归套件（`pytest -q --ignore=tests/test_first_person.py`）；

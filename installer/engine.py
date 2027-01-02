@@ -55,7 +55,7 @@ def find_uv_binary(root, lock=None):
     for cand in candidates:
         if cand.is_file() and os.access(cand, os.X_OK):
             return cand.resolve()
-    raise RuntimeError('Run ./install_linux.sh first to prepare uv and base runtimes.')
+    raise RuntimeError('Run ./scripts/setup/install_linux.sh first to prepare uv and base runtimes.')
 
 PREFIX='@@SETUP@@'
 TARGETS={'shared':'runtime','gui':'runtime_gui','flow':'runtime_flow','hand':'runtime_hand','htd':'runtime_htd','exmr':'runtime_exmr'}

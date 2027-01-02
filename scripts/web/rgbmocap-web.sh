@@ -4,7 +4,7 @@
 set -euo pipefail
 
 SCRIPT_PATH="$(readlink -f "${BASH_SOURCE[0]}")"
-ROOT="$(cd "$(dirname "$SCRIPT_PATH")" && pwd)"
+ROOT="$(cd "$(dirname "$SCRIPT_PATH")/../.." && pwd)"
 ORIG_ARGS=("$@")
 
 WEB_DIR="${WEB_DIR:-$HOME/.rgbmocap-web}"
@@ -93,7 +93,7 @@ PA_DIR=""
 
 usage() {
     cat <<'EOF'
-Usage: ./rgbmocap-web.sh [start|stop|restart|status|passwd|doctor|install-deps] [options] [-- <rgbmocap.sh args>]
+Usage: ./scripts/web/rgbmocap-web.sh [start|stop|restart|status|passwd|doctor|install-deps] [options] [-- <rgbmocap.sh args>]
 
 Subcommands:
   start         Start web desktop backend, Openbox, optional File Bridge, optional Portal, and RGB MoCap (default)
@@ -129,7 +129,7 @@ Options:
   --kasmvnc-version VER  KasmVNC GitHub Release version for install-deps (default: 1.5.2)
   --yes, -y              Skip confirmation prompt in install-deps
   --no-audio             Disable isolated PulseAudio null sink
-  --no-app               Start desktop session without auto-launching ./rgbmocap.sh
+  --no-app               Start desktop session without auto-launching ./scripts/run/rgbmocap.sh
   --user NAME            Basic/KasmVNC username (default: rgbmocap)
   --dry-run              Validate config and print planned commands/URLs without making changes
   -h, --help             Show this help message
@@ -691,20 +691,20 @@ resolve_backend() {
     case "$WEB_BACKEND" in
         kasmvnc)
             if ! detect_kasmvnc; then
-                echo "[rgbmocap-web] Error: KasmVNC 'Xvnc' not found (or not KasmVNC). Run './rgbmocap-web.sh doctor' for install hints." >&2
+                echo "[rgbmocap-web] Error: KasmVNC 'Xvnc' not found (or not KasmVNC). Run './scripts/web/rgbmocap-web.sh doctor' for install hints." >&2
                 exit 1
             fi
             ;;
         selkies)
             if ! detect_selkies; then
-                echo "[rgbmocap-web] Error: Neither 'selkies' nor 'selkies-gstreamer' found. Run './rgbmocap-web.sh doctor' for install hints." >&2
+                echo "[rgbmocap-web] Error: Neither 'selkies' nor 'selkies-gstreamer' found. Run './scripts/web/rgbmocap-web.sh doctor' for install hints." >&2
                 exit 1
             fi
             ;;
         auto)
             if ! detect_kasmvnc && ! detect_selkies; then
                 echo "[rgbmocap-web] Error: No web desktop backend found (checked KasmVNC Xvnc, selkies, selkies-gstreamer)." >&2
-                echo "[rgbmocap-web] Run './rgbmocap-web.sh doctor' for installation instructions." >&2
+                echo "[rgbmocap-web] Run './scripts/web/rgbmocap-web.sh doctor' for installation instructions." >&2
                 exit 1
             fi
             ;;
@@ -932,7 +932,7 @@ ensure_password() {
             echo "[rgbmocap-web] Updated web password in $PASSWD_FILE."
             return 0
         else
-            echo "[rgbmocap-web] Non-interactive shell: pass WEB_PASSWORD='<password>' ./rgbmocap-web.sh passwd" >&2
+            echo "[rgbmocap-web] Non-interactive shell: pass WEB_PASSWORD='<password>' ./scripts/web/rgbmocap-web.sh passwd" >&2
             exit 1
         fi
     fi
@@ -941,12 +941,12 @@ ensure_password() {
         active_pass="$(generate_password)"
         write_password_file "$active_pass"
         echo "[rgbmocap-web] Initialized one-time web password ('$active_pass') for user '${WEB_USER}' in $PASSWD_FILE"
-        echo "[rgbmocap-web] Change it anytime with: ./rgbmocap-web.sh passwd"
+        echo "[rgbmocap-web] Change it anytime with: ./scripts/web/rgbmocap-web.sh passwd"
     else
         chmod 600 "$PASSWD_FILE"
         active_pass="$(read_password_file || true)"
         if [ -z "$active_pass" ]; then
-            echo "[rgbmocap-web] Error: Password file $PASSWD_FILE is empty. Reset via ./rgbmocap-web.sh passwd." >&2
+            echo "[rgbmocap-web] Error: Password file $PASSWD_FILE is empty. Reset via ./scripts/web/rgbmocap-web.sh passwd." >&2
             exit 1
         fi
         validate_password "$active_pass"
@@ -1549,7 +1549,7 @@ print_connection_info() {
     fi
     echo "  Audio Sink     : $([ "$a_enabled" = "1" ] && echo rgbmocap_out || echo disabled)"
     echo "  Username       : ${user}"
-    echo "  Password File  : ${PASSWD_FILE} (reset via ./rgbmocap-web.sh passwd)"
+    echo "  Password File  : ${PASSWD_FILE} (reset via ./scripts/web/rgbmocap-web.sh passwd)"
     if [ "$b_name" = "kasmvnc" ]; then
         echo "  Kasm Passwd    : ${KASMVNC_PASSWD_FILE}"
     fi
@@ -1649,7 +1649,7 @@ run_dry_run() {
     echo "  TLS            : $([ "$WEB_SSL" -eq 1 ] && echo "self-signed ($TLS_CERT, $TLS_KEY)" || echo disabled)"
     echo "  HW3D           : $([ "$ENABLE_HW3D" -eq 1 ] && echo "on ($DRI_NODE)" || echo off)"
     echo "  Audio          : $([ "$audio_plan" -eq 1 ] && echo "rgbmocap_out ($PA_SOCK)" || echo disabled)"
-    echo "  Auto-launch    : $([ "$LAUNCH_APP" -eq 1 ] && echo "./rgbmocap.sh ${APP_ARGS[*]:-}" || echo disabled)"
+    echo "  Auto-launch    : $([ "$LAUNCH_APP" -eq 1 ] && echo "./scripts/run/rgbmocap.sh ${APP_ARGS[*]:-}" || echo disabled)"
     echo ""
     echo "Planned commands:"
     echo "  Openbox menu   : $(format_cmd "${menu_cmd[@]}")"
@@ -1884,7 +1884,7 @@ start_web() {
             crashes=0
             while kill -0 "$xpid" 2>/dev/null; do
                 echo "[$(date -Is)] Launching RGB MoCap on $DISPLAY..." >>"$app_log"
-                (cd "$root_dir" && ./rgbmocap.sh "$@") >>"$app_log" 2>&1
+                (cd "$root_dir" && ./scripts/run/rgbmocap.sh "$@") >>"$app_log" 2>&1
                 rc=$?
                 echo "[$(date -Is)] RGB MoCap exited with code $rc" >>"$app_log"
                 case "$autorestart" in
@@ -2191,7 +2191,7 @@ doctor_web() {
     echo ""
     echo "Repository helpers:"
     local helper
-    for helper in tools/web_kiosk_config.py tools/web_file_bridge.py tools/web_portal_proxy.py rgbmocap.sh; do
+    for helper in tools/web_kiosk_config.py tools/web_file_bridge.py tools/web_portal_proxy.py scripts/run/rgbmocap.sh; do
         if [ -f "$ROOT/$helper" ]; then
             printf '  [OK]   %-22s %s\n' "$helper" "$ROOT/$helper"
         else
@@ -2209,10 +2209,10 @@ doctor_web() {
         echo "  All core and audio apt packages are installed."
     fi
     if [ "$has_kasm" -eq 0 ]; then
-        echo "  KasmVNC: ./rgbmocap-web.sh install-deps --backend kasmvnc"
+        echo "  KasmVNC: ./scripts/web/rgbmocap-web.sh install-deps --backend kasmvnc"
     fi
     if [ "$has_selkies" -eq 0 ]; then
-        echo "  Selkies: ./rgbmocap-web.sh install-deps --backend selkies"
+        echo "  Selkies: ./scripts/web/rgbmocap-web.sh install-deps --backend selkies"
     fi
     echo "======================================================================"
     return 0
@@ -2418,7 +2418,7 @@ install_deps_web() {
         "${selkies_cmd[@]}"
     fi
 
-    echo "[rgbmocap-web] Dependency installation complete. Verify with: ./rgbmocap-web.sh doctor"
+    echo "[rgbmocap-web] Dependency installation complete. Verify with: ./scripts/web/rgbmocap-web.sh doctor"
     return 0
 }
 

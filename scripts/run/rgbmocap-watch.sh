@@ -2,7 +2,7 @@
 set -euo pipefail
 
 SCRIPT_PATH="$(readlink -f "${BASH_SOURCE[0]}")"
-ROOT="$(cd "$(dirname "$SCRIPT_PATH")" && pwd)"
+ROOT="$(cd "$(dirname "$SCRIPT_PATH")/../.." && pwd)"
 WATCH_DIR="${WATCH_DIR:-$HOME/.rgbmocap-web/watch}"
 PID_FILE="$WATCH_DIR/watch.pid"
 LOG_FILE="$WATCH_DIR/watch.log"
@@ -11,7 +11,7 @@ QUEUE_SCRIPT="$ROOT/tools/watch_queue.py"
 
 usage() {
     cat <<'EOF'
-Usage: rgbmocap-watch.sh <command> [watch_queue.py flags...]
+Usage: scripts/run/rgbmocap-watch.sh <command> [watch_queue.py flags...]
 
 Commands:
   start [flags...]   Start watch queue daemon in the background.
@@ -29,11 +29,11 @@ Environment variables:
   PYTHON_BIN           Python interpreter to run watch_queue.py (default: python3).
 
 Examples:
-  ./rgbmocap-watch.sh start --model flowhmr --correct-contacts --export-bvh
-  ./rgbmocap-watch.sh once --settle-seconds 0 --model gvhmr
-  ./rgbmocap-watch.sh status
-  ./rgbmocap-watch.sh logs 100
-  ./rgbmocap-watch.sh stop
+  ./scripts/run/rgbmocap-watch.sh start --model flowhmr --correct-contacts --export-bvh
+  ./scripts/run/rgbmocap-watch.sh once --settle-seconds 0 --model gvhmr
+  ./scripts/run/rgbmocap-watch.sh status
+  ./scripts/run/rgbmocap-watch.sh logs 100
+  ./scripts/run/rgbmocap-watch.sh stop
 EOF
 }
 

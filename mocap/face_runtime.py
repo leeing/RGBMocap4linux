@@ -32,7 +32,7 @@ def _find_uv():
 def command(args):
     python = runtime_python(ROOT / 'runtime_exmr')
     if not python.is_file():
-        cmd = 'install.cmd' if os.name == 'nt' else './install_linux.sh'
+        cmd = 'install.cmd' if os.name == 'nt' else './scripts/setup/install_linux.sh'
         raise RuntimeError(f'Run {cmd} to prepare the base runtime for Track Face.')
     return [str(python), '-B', '-I', '-X', 'utf8', '-u', str(ROOT/'face_worker_boot.py'), *map(str, args)]
 

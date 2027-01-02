@@ -57,7 +57,7 @@ def managed_settings(root):
     profile = PROFILES["flow"]
     python = runtime_python(root / PROFILES[profile["base"]]["folder"])
     if not python.is_file() or not (root / profile["folder"]).is_dir():
-        cmd = "install.cmd" if os.name == "nt" else "./install_linux.sh"
+        cmd = "install.cmd" if os.name == "nt" else "./scripts/setup/install_linux.sh"
         raise FileNotFoundError(f"Run {cmd} to prepare the shared FlowHMR runtime for ViDiHand2.")
     upstream = source_path(root)
     if not source_ready(upstream):

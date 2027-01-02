@@ -12,21 +12,21 @@
 
 ### 1. Web 优先：浏览器即工作站（默认主力使用方式）
 大多数时候显卡在远端 Linux 服务器或云算力平台上，而人坐在 MacBook 或轻薄本前。项目把**单端口 Web Studio**作为默认主力入口：
-- **单端口统一 Web Studio（`./rgbmocap-web.sh start --single-port`）**：对上游 Qt 3D UI 零重写，默认使用 **KasmVNC**，可选低延迟 **Selkies**（`--backend selkies`，支持 WebSockets / `--webrtc`，WSL2 只读 `/tmp/.X11-unix` 已自动隔离挂载）；仅暴露 **1 个端口**（`6900` / `8079` `/_portal/`），支持无边框自适应缩放、自签名 HTTPS、Cookie 登录（统一认证并彻底解决 Safari Basic Auth 兼容问题），配套 `./rgbmocap-web.sh install-deps` 一键装依赖与 `doctor` GPU 渲染诊断；
+- **单端口统一 Web Studio（`./scripts/web/rgbmocap-web.sh start --single-port`）**：对上游 Qt 3D UI 零重写，默认使用 **KasmVNC**，可选低延迟 **Selkies**（`--backend selkies`，支持 WebSockets / `--webrtc`，WSL2 只读 `/tmp/.X11-unix` 已自动隔离挂载）；仅暴露 **1 个端口**（`6900` / `8079` `/_portal/`），支持无边框自适应缩放、自签名 HTTPS、Cookie 登录（统一认证并彻底解决 Safari Basic Auth 兼容问题），配套 `./scripts/web/rgbmocap-web.sh install-deps` 一键装依赖与 `doctor` GPU 渲染诊断；
 - **内置可折叠文件收发桥抽屉（`/_files/`）**：直接在浏览器右侧上传视频（`uploads/`）、一键复制服务器路径粘贴到 Qt 打开框、流式打包下载导出目录（`.zip`/`.tar`，`projects/` 严格只读防误删）、按需回传 Drive/`rclone` 并查看批处理队列；
 - **云端 GPU 容器开箱即用（`Dockerfile` + `docker-compose.yml`）**：基于 CUDA 12.8 Runtime 直接启动单端口 Web Studio（默认暴露 `6900`、`shm_size: 8gb`、`RGB_MOCAP_DATA=/data`），适合 Seele / AutoDL / RunPod 等单端口云算力平台；
-- （原经典 VNC `./rgbmocap-vnc.sh` 保留为独立端口 `:1 / 5901 + 6080` 的兼容备选，供 macOS 原生屏幕共享等场景使用。）
+- （原经典 VNC `./scripts/web/rgbmocap-vnc.sh` 保留为独立端口 `:1 / 5901 + 6080` 的兼容备选，供 macOS 原生屏幕共享等场景使用。）
 
 ### 2. 深度原生 Linux 支持，且“按需轻装”
 围绕 Linux 使用习惯（Ubuntu / Debian / WSL2 / 云主机）重构部署体验：
 - 一键完成多版本 Python 环境、原生 C++ 求解器与 Blender 4.5 的隔离安装，对 WSL2 显卡加速开箱即用；
 - 支持**按算法选择性部署**——今天只想用 FlowHMR，就只装 FlowHMR 这一套，不必背着几十 GB 全家桶；
-- 上游进阶扩展同样提供独立安装脚本，按需启用：`./setup_sam31.sh`、`./setup_mose3.sh`（物体追踪）、`./setup_vidihand2.sh`（第一人称手部追踪）、`./setup_gemx.sh`、`./setup_prompthmr.sh`、`./setup_mamma.sh`。
+- 上游进阶扩展同样提供独立安装脚本，按需启用：`./scripts/setup/setup_sam31.sh`、`./scripts/setup/setup_mose3.sh`（物体追踪）、`./scripts/setup/setup_vidihand2.sh`（第一人称手部追踪）、`./scripts/setup/setup_gemx.sh`、`./scripts/setup/setup_prompthmr.sh`、`./scripts/setup/setup_mamma.sh`。
 
 ### 3. 自动化批处理与云端弹性算力（Watch 队列 / 统一 CLI / Colab）
 在主力 Web 界面之外，保留轻量的非交互式自动化能力：
-- **监视目录批处理（`./rgbmocap-watch.sh`）**：上传到 `uploads/inbox/` 自动无头批处理输出至 `exports/batch/`，内置 CUDA OOM 自动降级 `low_vram` 重试、`generic`/`discord`/`slack`/`feishu` Webhook 通知与 `--on-idle-cmd`；
-- **统一无头 CLI（`./rgbmocap-cli.sh`）**：集成 `doctor`、`models`、`run`、`sambody4d` 并直接透传全部上游 `cli_boot.py` 子命令；
+- **监视目录批处理（`./scripts/run/rgbmocap-watch.sh`）**：上传到 `uploads/inbox/` 自动无头批处理输出至 `exports/batch/`，内置 CUDA OOM 自动降级 `low_vram` 重试、`generic`/`discord`/`slack`/`feishu` Webhook 通知与 `--on-idle-cmd`；
+- **统一无头 CLI（`./scripts/run/rgbmocap-cli.sh`）**：集成 `doctor`、`models`、`run`、`sambody4d` 并直接透传全部上游 `cli_boot.py` 子命令；
 - **Google Colab 单包缓存与 Linux CI**：代码由 `.github/workflows/linux-ci.yml` 自动回归校验，运行环境与权重按算法打成单个大文件存 Google Drive（覆盖 `flow` / `flow_soma` + `--with-vggt-commercial` / `exmr` / `gvhmr` / `sam31` / `mose3` / `gemx` / `prompthmr` / `mamma` / `vidihand2` / `sambody4d`），彻底杜绝小文件卡顿。
 
 ### 4. 持续同步上游并扩展前沿动捕算法，不破坏原有地基
@@ -42,22 +42,22 @@
 
 ```bash
 # 1. 推荐：启动单端口 Web Studio（浏览器打开完整 3D 界面 + 文件收发桥）
-./install_linux.sh --algo flow --skip-blender
-./rgbmocap-web.sh install-deps --backend kasmvnc --yes
-./rgbmocap-web.sh start --single-port          # 打开 https://127.0.0.1:6900/_portal/（SSH: ssh -L 6900:127.0.0.1:6900 user@host）
-# 或切 Selkies 流式后端：./rgbmocap-web.sh start --backend selkies --single-port
+./scripts/setup/install_linux.sh --algo flow --skip-blender
+./scripts/web/rgbmocap-web.sh install-deps --backend kasmvnc --yes
+./scripts/web/rgbmocap-web.sh start --single-port          # 打开 https://127.0.0.1:6900/_portal/（SSH: ssh -L 6900:127.0.0.1:6900 user@host）
+# 或切 Selkies 流式后端：./scripts/web/rgbmocap-web.sh start --backend selkies --single-port
 # 或云端 GPU 容器一键起：WEB_PASSWORD='strong-password' docker compose up -d
 
 # 2. 可选：监视目录批量队列与统一无头 CLI（自动化补充）
-./rgbmocap-watch.sh start --model flowhmr --correct-contacts --export-bvh
-./rgbmocap-cli.sh run --video demo.mp4 --model flowhmr --correct-contacts --export-fbx out.fbx
+./scripts/run/rgbmocap-watch.sh start --model flowhmr --correct-contacts --export-bvh
+./scripts/run/rgbmocap-cli.sh run --video demo.mp4 --model flowhmr --correct-contacts --export-fbx out.fbx
 
 # 3. 可选：Google Colab 按算法单包部署
-bash colab_deploy.sh --algo flow_soma --with-vggt-commercial --drive-root /content/drive/MyDrive/RGBMocap
+bash scripts/cloud/colab_deploy.sh --algo flow_soma --with-vggt-commercial --drive-root /content/drive/MyDrive/RGBMocap
 
 # 4. 可选：SAM-Body4D 导出并桥接进 Web 主界面精修与重定向
-./rgbmocap-cli.sh sambody4d --from-dir projects/sb4d_demo --export-smpl
-./rgbmocap-cli.sh sambody4d --from-dir projects/sb4d_demo --to-project projects/sb4d_main
+./scripts/run/rgbmocap-cli.sh sambody4d --from-dir projects/sb4d_demo --export-smpl
+./scripts/run/rgbmocap-cli.sh sambody4d --from-dir projects/sb4d_demo --to-project projects/sb4d_main
 ```
 
 ---

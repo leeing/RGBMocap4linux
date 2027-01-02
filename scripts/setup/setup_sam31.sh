@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "$ROOT"
 
 export PATH="$HOME/.local/bin:/root/.local/bin:${PATH:-/usr/local/bin:/usr/bin:/bin}"
@@ -13,7 +13,7 @@ if [[ -e "/dev/dxg" && -d "/usr/lib/wsl/lib" ]]; then
 fi
 
 if [[ ! -x "$ROOT/runtime_exmr/bin/python" ]]; then
-  echo "ERROR: runtime_exmr/bin/python not found. Run ./install_linux.sh first." >&2
+  echo "ERROR: runtime_exmr/bin/python not found. Run ./scripts/setup/install_linux.sh first." >&2
   exit 1
 fi
 
@@ -22,16 +22,16 @@ for arg in "$@"; do
   case "$arg" in
     -y|--yes|--accept-licenses) AUTO_YES=1 ;;
     -h|--help)
-      echo "Usage: ./setup_mose3.sh [--yes|--accept-licenses]"
+      echo "Usage: ./scripts/setup/setup_sam31.sh [--yes|--accept-licenses]"
       exit 0
       ;;
   esac
 done
 
-echo "Optional MoSE3 setup for Track Object on Linux. Close RGB MoCap before continuing."
-echo "Reuses the existing ExMR Python 3.12 runtime."
-echo "Review the MoSE3 CC BY-NC 4.0 terms at:"
-echo "  https://huggingface.co/mose3-tracker/MoSE3"
+echo "Optional SAM 3.1 setup for Linux. Close RGB MoCap before continuing."
+echo "Reuses the existing ExMR Python 3.12 and CUDA 12.8 runtime."
+echo "Review the SAM terms at:"
+echo "  https://github.com/facebookresearch/sam3/blob/f1647e8d0c1d280991f4d1b7d974c2704537fe66/LICENSE"
 if (( AUTO_YES == 0 )); then
   read -r -p "I reviewed the upstream terms. Continue? [y/N] " reply
   if [[ ! "$reply" =~ ^[Yy]$ ]]; then
@@ -39,4 +39,4 @@ if (( AUTO_YES == 0 )); then
   fi
 fi
 
-exec "$ROOT/runtime_exmr/bin/python" -I -X utf8 -B "$ROOT/tools/setup_mose3.py"
+exec "$ROOT/runtime_exmr/bin/python" -I -X utf8 -B "$ROOT/tools/setup_sam31.py"

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "$ROOT"
 
 export PATH="$HOME/.local/bin:/root/.local/bin:${PATH:-/usr/local/bin:/usr/bin:/bin}"
@@ -17,19 +17,19 @@ for arg in "$@"; do
   case "$arg" in
     -y|--yes|--accept-licenses) AUTO_YES=1 ;;
     -h|--help)
-      echo "Usage: ./setup_vidihand2.sh [--yes|--accept-licenses]"
+      echo "Usage: ./scripts/setup/setup_vidihand2.sh [--yes|--accept-licenses]"
       exit 0
       ;;
   esac
 done
 
 if [[ ! -x "$ROOT/runtime/bin/python" ]]; then
-  echo "ERROR: runtime/bin/python not found. Run ./install_linux.sh first." >&2
+  echo "ERROR: runtime/bin/python not found. Run ./scripts/setup/install_linux.sh first." >&2
   exit 1
 fi
 
 if [[ ! -d "$ROOT/runtime_flow" ]]; then
-  echo "ERROR: runtime_flow not found. Run ./install_linux.sh --algo flow first." >&2
+  echo "ERROR: runtime_flow not found. Run ./scripts/setup/install_linux.sh --algo flow first." >&2
   exit 1
 fi
 

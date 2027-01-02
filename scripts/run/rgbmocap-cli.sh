@@ -2,12 +2,12 @@
 set -euo pipefail
 
 SCRIPT_PATH="$(readlink -f "${BASH_SOURCE[0]}")"
-ROOT="$(cd "$(dirname "$SCRIPT_PATH")" && pwd)"
+ROOT="$(cd "$(dirname "$SCRIPT_PATH")/../.." && pwd)"
 
 PYTHON_BIN="$ROOT/runtime/bin/python"
 if [ ! -x "$PYTHON_BIN" ]; then
     echo "[rgbmocap-cli] Error: Managed Linux runtime not found at $PYTHON_BIN" >&2
-    echo "Please run './install_linux.sh' first to provision the RGB MoCap environments." >&2
+    echo "Please run './scripts/setup/install_linux.sh' first to provision the RGB MoCap environments." >&2
     exit 1
 fi
 

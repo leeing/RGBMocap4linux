@@ -66,11 +66,11 @@ COPY . /workspace/RGBMocap4linux
 RUN if [ "${PREINSTALL_RUNTIME}" = "1" ]; then \
         EXTRA_FLAGS=""; \
         if [ "${WITH_BLENDER}" != "1" ]; then EXTRA_FLAGS="--skip-blender"; fi; \
-        ./install_linux.sh --algo "${INSTALL_ALGO}" ${EXTRA_FLAGS}; \
+        ./scripts/setup/install_linux.sh --algo "${INSTALL_ALGO}" ${EXTRA_FLAGS}; \
     fi
 
 RUN mkdir -p /data
 
 EXPOSE 6900 6901 6902
 
-CMD ["./rgbmocap-web.sh", "start", "--single-port", "--listen-all", "--foreground"]
+CMD ["./scripts/web/rgbmocap-web.sh", "start", "--single-port", "--listen-all", "--foreground"]

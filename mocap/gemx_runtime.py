@@ -13,7 +13,7 @@ from .platform_paths import runtime_python, runtime_site_packages
 
 LOCK = 'installer/gemx-runtime-lock.json'
 SETUP_FILES = (LOCK, 'tools/setup_gemx.py', 'installer/verify_gemx.py')
-NOTICE = 'Close RGB MoCap and run Setup_GEMX.cmd.' if os.name == 'nt' else 'Close RGB MoCap and run ./setup_gemx.sh.'
+NOTICE = 'Close RGB MoCap and run Setup_GEMX.cmd.' if os.name == 'nt' else 'Close RGB MoCap and run ./scripts/setup/setup_gemx.sh.'
 
 
 @lru_cache(maxsize=8)

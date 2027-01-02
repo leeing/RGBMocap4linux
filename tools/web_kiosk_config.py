@@ -317,7 +317,7 @@ def build_openbox_menu_xml(
     q_root = shlex.quote(root_str)
     q_log = shlex.quote(log_str)
 
-    launch_cmd = _bash_lc(f"cd {q_root} && exec ./rgbmocap.sh >>{q_log} 2>&1")
+    launch_cmd = _bash_lc(f"cd {q_root} && exec ./scripts/run/rgbmocap.sh >>{q_log} 2>&1")
     shell_cmd = (
         'xterm -fa "Noto Sans Mono CJK SC" -fs 11 -bg "#181a1f" -fg "#e6e6e6" '
         '-title "RGBMocap4linux Shell" -e '
@@ -327,7 +327,7 @@ def build_openbox_menu_xml(
         'xterm -fa "Noto Sans Mono CJK SC" -fs 11 -bg "#181a1f" -fg "#e6e6e6" '
         '-title "RGB MoCap Doctor" -e '
         + _bash_lc(
-            f'cd {q_root} && ./rgbmocap-cli.sh doctor; echo; read -rp "Press Enter to close..."'
+            f'cd {q_root} && ./scripts/run/rgbmocap-cli.sh doctor; echo; read -rp "Press Enter to close..."'
         )
     )
 
@@ -672,7 +672,7 @@ def diagnose_gpu_rendering(
             gl_driver = "d3d12"
             reason = "WSL2 /dev/dxg and libd3d12.so detected; Mesa D3D12 acceleration is available."
             hints = [
-                "Use GALLIUM_DRIVER=d3d12 (auto-configured by rgbmocap-web.sh) for Qt OpenGL.",
+                "Use GALLIUM_DRIVER=d3d12 (auto-configured by scripts/web/rgbmocap-web.sh) for Qt OpenGL.",
                 "Keep KasmVNC --hw3d disabled under WSL2; DRI3 render nodes are not used by WSLg D3D12.",
             ]
         else:

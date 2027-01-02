@@ -76,7 +76,7 @@ def _find_uv(env: dict[str, str]) -> str:
     uv = shutil.which("uv", path=env.get("PATH"))
     if not uv:
         raise RuntimeError(
-            "uv not found in PATH. Install uv first (https://docs.astral.sh/uv/) or run ./install_linux.sh."
+            "uv not found in PATH. Install uv first (https://docs.astral.sh/uv/) or run ./scripts/setup/install_linux.sh."
         )
     return uv
 
@@ -548,14 +548,14 @@ def _upgrade_engine_ref(ref: str, uv: str, py: Path, eng: Path, env: dict[str, s
             subprocess.run(["git", "-C", str(eng), "checkout", "--detach", prev_commit], check=False)
         print(
             f"[ERROR] Upgrade to {ref!r} failed ({exc}). Rolled back upstream checkout to {prev_commit}. "
-            "Python packages may have changed; re-run './setup_sambody4d.sh --reinstall' if needed.",
+            "Python packages may have changed; re-run './scripts/setup/setup_sambody4d.sh --reinstall' if needed.",
             file=sys.stderr,
         )
         raise
     new_commit = engine_state(eng, root=ROOT).get("commit")
     print(
         f"\n[OK] Upstream checkout switched to {new_commit}. "
-        f"Run './rgbmocap-cli.sh sambody4d --selftest --video <clip.mp4>' and, if it passes, "
+        f"Run './scripts/run/rgbmocap-cli.sh sambody4d --selftest --video <clip.mp4>' and, if it passes, "
         f"update UPSTREAM_COMMIT in mocap/sambody4d_runtime.py."
     )
     return verify_info
@@ -618,7 +618,7 @@ def main(argv: list[str] | None = None) -> int:
     elif args.checkpoints_only:
         py = runtime_python(runtime_dir(ROOT))
         if not py.is_file():
-            raise RuntimeError("runtime_sambody4d is not installed yet. Run ./setup_sambody4d.sh without --checkpoints-only first.")
+            raise RuntimeError("runtime_sambody4d is not installed yet. Run ./scripts/setup/setup_sambody4d.sh without --checkpoints-only first.")
         _restore_auto_generated_engine_yaml(eng)
         verify_info = _verify_runtime(py, eng, env)
     else:

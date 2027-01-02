@@ -4,7 +4,7 @@
 set -euo pipefail
 
 SCRIPT_PATH="$(readlink -f "${BASH_SOURCE[0]}")"
-ROOT="$(cd "$(dirname "$SCRIPT_PATH")" && pwd)"
+ROOT="$(cd "$(dirname "$SCRIPT_PATH")/../.." && pwd)"
 
 VNC_DIR="${VNC_DIR:-$HOME/.vnc}"
 VNC_PASSWD_FILE="${VNC_PASSWD_FILE:-$VNC_DIR/passwd}"
@@ -21,7 +21,7 @@ LAUNCH_APP=1
 
 usage() {
     cat <<'EOF'
-Usage: ./rgbmocap-vnc.sh [start|stop|restart|status|passwd] [options] [-- <rgbmocap.sh args>]
+Usage: ./scripts/web/rgbmocap-vnc.sh [start|stop|restart|status|passwd] [options] [-- <rgbmocap.sh args>]
 
 Subcommands:
   start      Start Xtigervnc, Openbox, clipboard sync, noVNC web bridge, and RGB MoCap (default)
@@ -206,7 +206,7 @@ ensure_password() {
             echo "[rgbmocap-vnc] Updated VNC password in $VNC_PASSWD_FILE."
             return 0
         else
-            echo "[rgbmocap-vnc] Non-interactive shell: pass VNC_PASSWORD='<password>' ./rgbmocap-vnc.sh passwd" >&2
+            echo "[rgbmocap-vnc] Non-interactive shell: pass VNC_PASSWORD='<password>' ./scripts/web/rgbmocap-vnc.sh passwd" >&2
             exit 1
         fi
     fi
@@ -220,7 +220,7 @@ ensure_password() {
         printf '%s\n' "$gen_pass" | vncpasswd -f > "$VNC_PASSWD_FILE"
         chmod 600 "$VNC_PASSWD_FILE"
         echo "[rgbmocap-vnc] Initialized one-time VNC password ('$gen_pass') in $VNC_PASSWD_FILE"
-        echo "[rgbmocap-vnc] Change it anytime with: ./rgbmocap-vnc.sh passwd"
+        echo "[rgbmocap-vnc] Change it anytime with: ./scripts/web/rgbmocap-vnc.sh passwd"
     else
         chmod 600 "$VNC_PASSWD_FILE"
     fi
@@ -264,7 +264,7 @@ write_openbox_config() {
 <menu id="root-menu" label="RGB MoCap Desktop">
   <item label="Launch RGB MoCap">
     <action name="Execute">
-      <command>/bin/bash -lc 'cd "$ROOT" &amp;&amp; exec ./rgbmocap.sh &gt;&gt;"$APP_LOG" 2&gt;&amp;1'</command>
+      <command>/bin/bash -lc 'cd "$ROOT" &amp;&amp; exec ./scripts/run/rgbmocap.sh &gt;&gt;"$APP_LOG" 2&gt;&amp;1'</command>
     </action>
   </item>
   <item label="Terminal (RGBMocap4linux)">
@@ -274,7 +274,7 @@ write_openbox_config() {
   </item>
   <item label="Run System Doctor">
     <action name="Execute">
-      <command>xterm -fa "Noto Sans Mono CJK SC" -fs 11 -bg "#181a1f" -fg "#e6e6e6" -title "RGB MoCap Doctor" -e /bin/bash -lc 'cd "$ROOT" &amp;&amp; ./rgbmocap-cli.sh doctor; echo; read -rp "Press Enter to close..."'</command>
+      <command>xterm -fa "Noto Sans Mono CJK SC" -fs 11 -bg "#181a1f" -fg "#e6e6e6" -title "RGB MoCap Doctor" -e /bin/bash -lc 'cd "$ROOT" &amp;&amp; ./scripts/run/rgbmocap-cli.sh doctor; echo; read -rp "Press Enter to close..."'</command>
     </action>
   </item>
   <separator />
@@ -410,7 +410,7 @@ print_connection_info() {
     if [ -n "$novnc_pid" ] && kill -0 "$novnc_pid" 2>/dev/null; then
         echo "  noVNC Web Port : TCP ${bind_addr}:${VNC_WEB_PORT} -> 127.0.0.1:${VNC_PORT}"
     fi
-    echo "  VNC Password   : ${VNC_PASSWD_FILE} (VNC password — NOT SSH password; reset via ./rgbmocap-vnc.sh passwd)"
+    echo "  VNC Password   : ${VNC_PASSWD_FILE} (VNC password — NOT SSH password; reset via ./scripts/web/rgbmocap-vnc.sh passwd)"
     echo ""
     echo "Connect from MacBook:"
     if [ "$bind_addr" = "0.0.0.0" ] && [ -n "$ts_ip" ]; then
@@ -584,7 +584,7 @@ start_vnc() {
             crashes=0
             while kill -0 '"$xpid"' 2>/dev/null; do
                 echo "[$(date -Is)] Launching RGB MoCap on $DISPLAY..." >>"'"$APP_LOG"'"
-                (cd "'"$ROOT"'" && ./rgbmocap.sh "$@") >>"'"$APP_LOG"'" 2>&1
+                (cd "'"$ROOT"'" && ./scripts/run/rgbmocap.sh "$@") >>"'"$APP_LOG"'" 2>&1
                 rc=$?
                 echo "[$(date -Is)] RGB MoCap exited with code $rc" >>"'"$APP_LOG"'"
                 case "'"$VNC_AUTORESTART"'" in

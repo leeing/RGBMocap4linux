@@ -1,4 +1,4 @@
-"""Unit and integration tests for upgraded web_file_bridge.py, watch_queue.py, and rgbmocap-watch.sh.
+"""Unit and integration tests for upgraded web_file_bridge.py, watch_queue.py, and scripts/run/rgbmocap-watch.sh.
 
 Uses only the Python 3.10+ standard library.
 """
@@ -28,7 +28,7 @@ from urllib.parse import quote
 REPO_ROOT = Path(__file__).resolve().parents[1]
 BRIDGE_SCRIPT = REPO_ROOT / "tools" / "web_file_bridge.py"
 WATCH_SCRIPT = REPO_ROOT / "tools" / "watch_queue.py"
-WATCH_SH = REPO_ROOT / "rgbmocap-watch.sh"
+WATCH_SH = REPO_ROOT / "scripts" / "run" / "rgbmocap-watch.sh"
 
 
 def _load_module(name: str, path: Path) -> Any:
@@ -751,7 +751,7 @@ class WatchShellScriptTests(unittest.TestCase):
     def test_shell_syntax_help_executable_and_lf(self) -> None:
         self.assertTrue(WATCH_SH.is_file())
         mode = WATCH_SH.stat().st_mode
-        self.assertTrue(bool(mode & stat.S_IXUSR), "rgbmocap-watch.sh must be executable")
+        self.assertTrue(bool(mode & stat.S_IXUSR), "scripts/run/rgbmocap-watch.sh must be executable")
 
         syntax = subprocess.run(["bash", "-n", str(WATCH_SH)], capture_output=True, text=True)
         self.assertEqual(syntax.returncode, 0, syntax.stderr)

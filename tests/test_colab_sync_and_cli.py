@@ -145,7 +145,7 @@ class TestColabSync(unittest.TestCase):
             proc = subprocess.run(
                 [
                     "bash",
-                    str(ROOT / "colab_deploy.sh"),
+                    str(ROOT / "scripts" / "cloud" / "colab_deploy.sh"),
                     "--algo",
                     "flow_soma,mose3,gemx,prompthmr,mamma,vidihand2",
                     "--with-vggt-commercial",
@@ -169,7 +169,7 @@ class TestColabSync(unittest.TestCase):
 
 class TestLinuxCliAndScripts(unittest.TestCase):
     def test_shell_scripts_syntax_lf_executable_and_vidihand2_help(self) -> None:
-        scripts = ("setup_vidihand2.sh", "rgbmocap-cli.sh", "colab_deploy.sh")
+        scripts = ("scripts/setup/setup_vidihand2.sh", "scripts/run/rgbmocap-cli.sh", "scripts/cloud/colab_deploy.sh")
         for name in scripts:
             path = ROOT / name
             with self.subTest(script=name):
@@ -180,15 +180,15 @@ class TestLinuxCliAndScripts(unittest.TestCase):
                 proc = subprocess.run(["bash", "-n", str(path)], capture_output=True, text=True)
                 self.assertEqual(proc.returncode, 0, proc.stderr)
 
-        # Ensure ./setup_vidihand2.sh --help succeeds even when runtime/ and runtime_flow/ do not exist
+        # Ensure ./scripts/setup/setup_vidihand2.sh --help succeeds even when runtime/ and runtime_flow/ do not exist
         with tempfile.TemporaryDirectory() as tmp:
             copied = Path(tmp) / "setup_vidihand2.sh"
-            shutil.copy2(ROOT / "setup_vidihand2.sh", copied)
+            shutil.copy2(ROOT / "scripts" / "setup" / "setup_vidihand2.sh", copied)
             proc = subprocess.run([str(copied), "--help"], cwd=tmp, capture_output=True, text=True)
             self.assertEqual(proc.returncode, 0, proc.stderr)
             self.assertIn("Usage:", proc.stdout)
 
-        proc_repo = subprocess.run([str(ROOT / "setup_vidihand2.sh"), "--help"], cwd=str(ROOT), capture_output=True, text=True)
+        proc_repo = subprocess.run([str(ROOT / "scripts" / "setup" / "setup_vidihand2.sh"), "--help"], cwd=str(ROOT), capture_output=True, text=True)
         self.assertEqual(proc_repo.returncode, 0, proc_repo.stderr)
         self.assertIn("Usage:", proc_repo.stdout)
 
@@ -312,17 +312,19 @@ class TestLinuxCliAndScripts(unittest.TestCase):
                 "import json, sys; print(json.dumps({'entry': 'linux_cli', 'argv': sys.argv[1:]}))\n",
                 encoding="utf-8",
             )
-            shutil.copy2(ROOT / "rgbmocap-cli.sh", fake_root / "rgbmocap-cli.sh")
+            fake_cli = fake_root / "scripts" / "run" / "rgbmocap-cli.sh"
+            fake_cli.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(ROOT / "scripts" / "run" / "rgbmocap-cli.sh", fake_cli)
 
-            p1 = subprocess.run([str(fake_root / "rgbmocap-cli.sh"), "check", "--model", "flowhmr"], capture_output=True, text=True)
+            p1 = subprocess.run([str(fake_cli), "check", "--model", "flowhmr"], capture_output=True, text=True)
             self.assertEqual(p1.returncode, 0, p1.stderr)
             self.assertEqual(json.loads(p1.stdout), {"entry": "cli_boot", "argv": ["check", "--model", "flowhmr"]})
 
-            p2 = subprocess.run([str(fake_root / "rgbmocap-cli.sh"), "upstream", "export", "--help"], capture_output=True, text=True)
+            p2 = subprocess.run([str(fake_cli), "upstream", "export", "--help"], capture_output=True, text=True)
             self.assertEqual(p2.returncode, 0, p2.stderr)
             self.assertEqual(json.loads(p2.stdout), {"entry": "cli_boot", "argv": ["export", "--help"]})
 
-            p3 = subprocess.run([str(fake_root / "rgbmocap-cli.sh"), "doctor", "--json"], capture_output=True, text=True)
+            p3 = subprocess.run([str(fake_cli), "doctor", "--json"], capture_output=True, text=True)
             self.assertEqual(p3.returncode, 0, p3.stderr)
             self.assertEqual(json.loads(p3.stdout), {"entry": "linux_cli", "argv": ["doctor", "--json"]})
 
