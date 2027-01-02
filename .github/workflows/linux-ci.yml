@@ -63,6 +63,7 @@ jobs:
                   pathlib.Path("README.md"),
                   pathlib.Path("docs/LINUX_PORT.md"),
                   pathlib.Path("docs/models/SAMBODY4D.md"),
+                  pathlib.Path("docs/models/GNM_HEAD.md"),
                   pathlib.Path(".agents/skills/rgbmocap-ops/SKILL.md"),
                   pathlib.Path("Dockerfile"),
                   pathlib.Path("docker-compose.yml"),
@@ -130,7 +131,7 @@ jobs:
           if [[ -e /content/mocap_data ]]; then
             default_existed=1
           fi
-          for algo in flow flow_soma mose3 gemx; do
+          for algo in flow flow_soma mose3 gemx sambody4d gnm; do
             data_root="${tmp_base}/data_${algo}"
             echo "Checking colab_deploy.sh --dry-run --algo ${algo}"
             bash colab_deploy.sh --algo "${algo}" --data-root "${data_root}" --dry-run >/dev/null
@@ -172,7 +173,9 @@ jobs:
             tests/test_file_bridge_and_watch.py \
             tests/test_colab_sync_and_cli.py \
             tests/test_sambody4d.py \
-            tests/test_sambody4d_to_project.py
+            tests/test_sambody4d_to_project.py \
+            tests/test_sambody4d_gui.py \
+            tests/test_gnm_head.py
 
       - name: Run upstream CPU-safe regression suite
         env:

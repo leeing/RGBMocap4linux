@@ -111,6 +111,8 @@ chmod +x install_linux.sh rgbmocap.sh rgbmocap-cli.sh
 | `./setup_gemx.sh` | 安装 **GEM-X** (SOMA Native77 骨架) 独立推理环境（`runtime_gemx/`） | 复用 `runtime_exmr` Python 3.12，无需本地 CUDA 编译器 |
 | `./setup_prompthmr.sh` | 安装 **PromptHMR** 多人交互重建环境（`runtime_prompthmr/`，Python 3.11），可选编译 DroidCalib/LieTorch 运动相机扩展 | `nvcc` (CUDA Toolkit 12.8)、GCC/G++，需审阅非商业研究许可 |
 | `./setup_mamma.sh` | 安装 **MAMMA** 多视角同步相机重建环境（`runtime_mamma/`，Python 3.11，本地编译 SAM 2 + `pytorch_sdf` CUDA 算子） | `nvcc` (CUDA Toolkit 12.8)、GCC/G++，需审阅官方许可协议 |
+| `./setup_sambody4d.sh` | 安装 **SAM-Body4D** 4D 网格重建隔离环境（`runtime_sambody4d/`，支持主界面 `AI Motion Model > SAM-Body4D` 自动桥接、`--to-project` 与 Gradio） | 需申请 Hugging Face Gated 权重（`facebook/sam3`、`facebook/sam-3d-body-dinov3`）；详见 [SAMBODY4D.md](models/SAMBODY4D.md) |
+| `./setup_gnm.sh` | 安装 **Google GNM Head** 面部追踪隔离环境（`runtime_gnm/`，精简 LiteRT + JAX，默认不含 TensorFlow/Mitsuba；支持主界面 `Track Face > Face Engine` 与 `gnm-head` CLI） | Apache 2.0 公开权重；建议预留约 11 GiB 系统内存；详见 [GNM_HEAD.md](models/GNM_HEAD.md) |
 
 安装完成后，随时可通过诊断命令验证全部组件就绪状态：
 
@@ -405,7 +407,8 @@ WATCH_WEBHOOK_FORMAT=feishu \
 - `--body-model {smplh,soma_x}`、`--camera-model {vggt_omega,vggt_commercial}`、`--no-hamer`（FlowHMR）、`--gemx-smoothing {off,weak,normal,strong}`（GEM-X）；
 - `--body-contact`、`--hand-floor-guard`、`--knee-pin`、`--stay-in-place`、`--finger-smoothing`（配合 `--correct-contacts` / `--correction-preset` / `--hand-lock`）；
 - `--people` / `--no-interaction`（PromptHMR 多人控制）；
-- `sambody4d` 新增 **`--to-project <DIR>`** 与 `--overwrite`（配合 `--from-dir` 或 `--video --export-smpl` 将 SAM-Body4D `SMPL22` 结果桥接为标准 RGB MoCap 工程，详见 [SAMBODY4D.md](models/SAMBODY4D.md)）。
+- `sambody4d` 新增 **`--to-project <DIR>`** 与 `--overwrite`（配合 `--from-dir` 或 `--video --export-smpl` 将 SAM-Body4D `SMPL22` 结果桥接为标准 RGB MoCap 工程，并支持在主界面 `AI Motion Model > SAM-Body4D` 中直接运行与自动桥接，详见 [SAMBODY4D.md](models/SAMBODY4D.md)）；
+- 新增 **`gnm-head`** 子命令（Google GNM Head Apache 2.0 面部追踪，支持 `--status`、`--video`、`--project`、`--to-project`、`--mode fast|fit`、`--landmark-preset edge_xxs|vit_large`、`--accelerator cpu|gpu`、`--export-livelink-csv`、`--export-openxr-json` 与 `--export-blend`，并支持主界面 `Track Face > Face Engine` 切换，详见 [GNM_HEAD.md](models/GNM_HEAD.md)）。
 
 #### (1) 环境与硬件全面体检 (`doctor`)
 
@@ -504,7 +507,7 @@ WATCH_WEBHOOK_FORMAT=feishu \
 
 `colab_deploy.sh` 与 `tools/colab_sync.py` 坚持 Google Drive **零散装小文件**原则（运行时存为 `cache/rt_<module>_<hash8>.tar.zst`，权重存为 `weights/weights_<pack>.tar`），现已扩展覆盖全部上游及社区可选算法：
 
-- **新增算法名**：`flow_soma`（别名 `soma_x`）、`mose3`、`gemx`、`prompthmr`（别名 `phmr`）、`mamma`、`vidihand2`（与原有 `flow` / `flowhmr`、`exmr`、`gvhmr`、`gvhmr-core`、`sam31`、`sambody4d`、`shared`、`base`、`gui`、`all` 并列）；
+- **新增算法名**：`flow_soma`（别名 `soma_x`）、`mose3`、`gemx`、`prompthmr`（别名 `phmr`）、`mamma`、`vidihand2`、`gnm`（别名 `gnm_head`）（与原有 `flow` / `flowhmr`、`exmr`、`gvhmr`、`gvhmr-core`、`sam31`、`sambody4d`、`shared`、`base`、`gui`、`all` 并列）；
 - **新增权重包开关 `--with-vggt-commercial`**：可为 `flow` 或 `flow_soma` 额外打包/同步 `vggt_commercial` 权重包（`flow_vggt_commercial`）；
 - **ViDiHand2 Linux 安装脚本**：`./setup_vidihand2.sh [--yes|--accept-licenses]` 自动拉取固定版本的 ViDiHand2 源码至 `.setup/vidihand2-source/` 并复用 `runtime_flow`，可单独执行或由 `colab_deploy.sh --algo vidihand2` 触发；
 - `--dry-run` 严格只打印 `plan` 而不创建任何数据目录。
@@ -527,8 +530,8 @@ bash colab_deploy.sh --algo exmr,sam31,mose3 --drive-root /content/drive/MyDrive
    - 对全部 `*.sh` 与 `scripts/*.sh` 执行 `bash -n` 语法检查与 `shellcheck -S error`；
    - 校验关键脚本、文档、容器文件与工作流的 **LF** 换行符（无 `\r`）；
    - 校验 `.agents/skills/rgbmocap-ops/SKILL.md` 的 YAML frontmatter（`name` / `description`）以及 `README.md` 全部本地相对链接可达；
-   - 校验 `colab_deploy.sh --dry-run`（`flow`、`flow_soma`、`mose3`、`gemx`）不会意外创建数据目录。
+   - 校验 `colab_deploy.sh --dry-run`（`flow`、`flow_soma`、`mose3`、`gemx`、`sambody4d`、`gnm`）不会意外创建数据目录。
 2. **`python-tests`**（Python 3.10）：
-   - 运行全部 Linux 移植测试模块：`test_linux_port_fixes.py`、`test_web_kiosk.py`、`test_web_portal_and_gpu_diag.py`、`test_file_bridge_and_watch.py`、`test_colab_sync_and_cli.py`、`test_sambody4d.py`、`test_sambody4d_to_project.py`；
+   - 运行全部 Linux 移植测试模块：`test_linux_port_fixes.py`、`test_web_kiosk.py`、`test_web_portal_and_gpu_diag.py`、`test_file_bridge_and_watch.py`、`test_colab_sync_and_cli.py`、`test_sambody4d.py`、`test_sambody4d_to_project.py`、`test_sambody4d_gui.py`、`test_gnm_head.py`；
    - 运行上游 CPU 安全回归套件（`pytest -q --ignore=tests/test_first_person.py`）；
    - 校验 `mocap.cache_compat` 可导入，且 `tools.colab_sync.WEIGHT_PACK_KEYS` 中的所有模型键均能在 `mocap.models.BY_KEY` 中解析。

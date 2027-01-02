@@ -197,6 +197,14 @@ Add `--video` (or set `SAMBODY4D_SELFTEST_VIDEO`) to also run Layer 2 (real GPU 
 ```
 Pass `--keep` to retain the temporary selftest output directory, or `--json` for machine-readable output.
 
+## Main GUI Integration (`./rgbmocap.sh`)
+
+SAM-Body4D is also selectable directly inside the main desktop / Web Studio interface under **AI Motion Model > SAM-Body4D**:
+
+- **Settings panel**: configure **Batch Size** (`1–64`, default `16`), **Occlusion Recovery (Diffusion-VAS)**, **Track ID** (`0` = auto first track), **Also export 4D PLY Blender (.blend)**, and **Also export SMPL BVH / FBX sidecars**.
+- **Readiness & Model Manager**: the readiness indicator checks the isolated `runtime_sambody4d/`, required checkpoints (highlighting gated Meta HF models), `mhr2smpl` converter weights, and `SMPL_NEUTRAL.pkl`. Open **Model Manager > SAM-Body4D** to inspect counts (`Public core`, `Public occlusion`, `Gated Meta`, `MHR2SMPL`, `SMPL_NEUTRAL.pkl`) and copy setup commands, then click **Refresh**.
+- **Automatic workspace bridge**: clicking **Reconstruct 3D** runs `sambody4d_gui_worker_boot.py` (`sambody4d_reconstruct` stage), saves raw outputs under `<workspace>/sambody4d_raw/`, converts MHR to SMPL22, and bridges the selected track into a **GVHMR-compatible RGB MoCap workspace** (emitting `sambody4d_ready`). The main viewport automatically opens the bridged `gvhmr` project with **Motion Correction**, **Track Face**, character retargeting, and export unlocked.
+
 ## Gradio Web UI
 
 Launch the interactive Gradio UI bound by default to `127.0.0.1:7860` (uses external config `.setup/sambody4d/gradio-body4d.yaml`, keeping the upstream checkout clean):

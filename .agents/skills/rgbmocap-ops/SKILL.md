@@ -3,25 +3,28 @@ name: rgbmocap-ops
 description: >-
   Operate RGB MoCap (Linux / Colab) via natural language: selective per-algorithm
   deployment (flow, flow_soma/soma_x, exmr, gvhmr, sam31, mose3, gemx,
-  prompthmr/phmr, mamma, vidihand2, sambody4d, plus --with-vggt-commercial),
-  single-app remote Web Kiosk & single-port portal (rgbmocap-web.sh --single-port,
-  install-deps, KasmVNC/Selkies + upgraded File Bridge with zip/tar & rclone/Drive
-  sync), Docker/compose cloud GPU deployment, watch-folder batch queue
-  (rgbmocap-watch.sh with OOM low_vram fallback & webhooks), classic VNC/noVNC
-  (rgbmocap-vnc.sh), zero-small-files Google Drive runtime cache & PAX-tar weight
-  sync, unified headless CLI 3D mocap reconstruction (rgbmocap-cli.sh direct
-  upstream passthrough), contact correction & frame-range tracks, SAM-Body4D to
-  project bridge (--to-project), character retargeting, and FBX/BVH/Blend/SMPL/VMD
+  prompthmr/phmr, mamma, vidihand2, sambody4d, gnm/gnm_head, plus
+  --with-vggt-commercial), single-app remote Web Kiosk & single-port portal
+  (rgbmocap-web.sh --single-port, install-deps, KasmVNC/Selkies + upgraded File
+  Bridge with zip/tar & rclone/Drive sync), Docker/compose cloud GPU deployment,
+  watch-folder batch queue (rgbmocap-watch.sh with OOM low_vram fallback &
+  webhooks), classic VNC/noVNC (rgbmocap-vnc.sh), zero-small-files Google Drive
+  runtime cache & PAX-tar weight sync, unified headless CLI 3D mocap
+  reconstruction (rgbmocap-cli.sh direct upstream passthrough), GNM Head facial
+  tracking (gnm-head CLI & Main GUI Track Face > Face Engine), contact
+  correction & frame-range tracks, SAM-Body4D Main GUI & project bridge
+  (--to-project), character retargeting, and FBX/BVH/Blend/SMPL/LiveLink/VMD
   export. Triggers: 部署, Colab部署, 按算法安装, 同步权重, 打包缓存, 同步到Drive,
   动作捕捉, 命令行转换, 导出FBX, 导出BVH, 导出Blend, FlowHMR, ExMR, GVHMR, SAM 3.1,
-  SAM-Body4D, Web Kiosk, KasmVNC, Selkies, Web界面, 浏览器界面, 远程桌面, VNC,
-  文件收发桥, MoSE3, 物体追踪, SOMA-X, GEM-X, 单端口, Docker, 容器部署, 批量队列,
-  监视目录, watch, Webhook, ViDiHand2, SAM-Body4D转工程, zip打包, rclone.
+  SAM-Body4D, GNM Head, 面部追踪, LiveLink, Web Kiosk, KasmVNC, Selkies, Web界面,
+  浏览器界面, 远程桌面, VNC, 文件收发桥, MoSE3, 物体追踪, SOMA-X, GEM-X, 单端口,
+  Docker, 容器部署, 批量队列, 监视目录, watch, Webhook, ViDiHand2, SAM-Body4D转工程,
+  zip打包, rclone.
 ---
 
 # RGB MoCap Operations Skill (Linux / Colab)
 
-Use this skill whenever the user asks in natural language to **deploy**, **update**, **containerize**, **cache/sync to Google Drive**, **diagnose**, **launch/manage remote Web Kiosk / single-port portal / VNC GUI**, **run watch-folder batch queues**, **reconstruct 3D motion**, **correct contacts**, **bridge SAM-Body4D into a project**, **retarget**, or **export** inside this repository.
+Use this skill whenever the user asks in natural language to **deploy**, **update**, **containerize**, **cache/sync to Google Drive**, **diagnose**, **launch/manage remote Web Kiosk / single-port portal / VNC GUI**, **run watch-folder batch queues**, **reconstruct 3D motion**, **track faces (MediaPipe / GNM Head)**, **correct contacts**, **bridge SAM-Body4D into a project**, **retarget**, or **export** inside this repository.
 
 > **Safety & Project Rules (Always Follow)**
 > - Treat `models/`, `projects/`, `cache/`, `character_scenes/`, and `runtime*/` as **user-owned**. Never delete or overwrite them without explicit user approval.
@@ -52,7 +55,8 @@ Use this skill whenever the user asks in natural language to **deploy**, **updat
 | 将导出的产物或项目目录回写到 Drive（目录自动打包成单 `.tar`） | `python3 tools/colab_sync.py sync-output <local_path> --drive-root <drive>` |
 | 环境体检（含 GPU 渲染与磁盘余量诊断）/ 模型状态 | `./rgbmocap-cli.sh doctor` / `./rgbmocap-cli.sh models list --group <algo>` |
 | 端到端视频动作捕捉 + 接触修正 + 导出 FBX / BVH / Blend | `./rgbmocap-cli.sh run --video <mp4> --model <model> ...` |
-| SAM-Body4D 4D 重建 / 导出 SMPL22 / 桥接为主工程 | `./rgbmocap-cli.sh sambody4d --from-dir <dir> --to-project <proj>` |
+| SAM-Body4D 4D 重建 / 导出 SMPL22 / 桥接为主工程 | `./rgbmocap-cli.sh sambody4d --from-dir <dir> --to-project <proj>`（或主界面 `AI Motion Model > SAM-Body4D`） |
+| Google GNM Head 面部追踪 / 导出 Live Link CSV / `.blend` | `./rgbmocap-cli.sh gnm-head --video <mp4> --mode fast\|fit [--export-livelink-csv out.csv]`（或主界面 `Track Face > Face Engine`） |
 | 上游高级 CLI 子命令（`rgbmocap-cli.sh` 自动直通 `cli_boot.py`） | `./rgbmocap-cli.sh check\|reconstruct\|correct\|contacts\|face\|character\|export\|batch ...` |
 
 ---
@@ -71,6 +75,7 @@ Supported `--algo` values in `tools/colab_sync.py` & `colab_deploy.sh` (comma-se
 - `mamma`: `shared` + `runtime_mamma` (`setup_mamma.sh`).
 - `vidihand2`: `shared` + `flow` + `.setup/vidihand2-source` (`setup_vidihand2.sh`).
 - `sambody4d`: fully isolated `runtime_sambody4d` (does **not** require the 6 core runtimes).
+- `gnm` (`gnm_head`): fully isolated `runtime_gnm` (slim LiteRT + JAX, Apache 2.0, does **not** require the 6 core runtimes).
 - `all` / `gui`: full 6-profile core installation (`gui` adds desktop Qt overlay).
 
 ### A. Colab / Cloud VM One-Command Deploy
@@ -109,8 +114,9 @@ Add `--with-blender` only when `.blend` export or Blender character retargeting 
 ./setup_prompthmr.sh --yes [--camera|--no-camera] # PromptHMR
 ./setup_mamma.sh --yes                           # Multi-camera MAMMA (g++ & CUDA 12.8 nvcc, ~18 GiB free)
 
-# Install isolated SAM-Body4D only
+# Install isolated SAM-Body4D or Google GNM Head only
 ./setup_sambody4d.sh --skip-occlusion-ckpts
+./setup_gnm.sh [--with-glr-large] [--cpu-only|--cuda-jax]
 ```
 
 After code updates (`git pull --ff-only`), if dependencies did not change, run `./install_linux.sh --algo <algo> --verify-only` (or re-run `colab_deploy.sh`, which hits the `<hash8>` cache automatically).
@@ -121,7 +127,7 @@ After code updates (`git pull --ff-only`), if dependencies did not change, run `
 
 All Drive files live as single archives under `<drive-root>/`:
 - `cache/rt_<module>_<hash8>.tar.zst` (1 compressed archive per runtime module; hash derived from `runtime-lock.json` / C++ solver / setup scripts)
-- `weights/weights_<pack>.tar` (1 uncompressed PAX `.tar` per non-overlapping pack: `common`, `sam3d_body`, `hamer`, `flow`, `flow_soma`, `vggt_commercial`, `exmr`, `gvhmr`, `sam31`, `mose3`, `gemx`, `prompthmr`, `mamma`, `vidihand2`, `sambody4d` — preserves nanosecond `mtime_ns` and `.receipt.json`)
+- `weights/weights_<pack>.tar` (1 uncompressed PAX `.tar` per non-overlapping pack: `common`, `sam3d_body`, `hamer`, `flow`, `flow_soma`, `vggt_commercial`, `exmr`, `gvhmr`, `sam31`, `mose3`, `gemx`, `prompthmr`, `mamma`, `vidihand2`, `sambody4d`, `gnm` — preserves nanosecond `mtime_ns` and `.receipt.json`)
 - `outputs/` (single exported files, or single `.tar` if syncing a project directory)
 
 ```bash
@@ -194,6 +200,14 @@ Use `--resource-mode low_vram` on tighter GPUs (e.g., 8–16 GB VRAM).
 ./rgbmocap-cli.sh sambody4d --from-dir projects/sambody4d_clip_xxx --to-project projects/sb4d_main --track 1
 # Or standalone with --fps / --video / --overwrite / --json:
 python3 tools/sambody4d_to_project.py --from-dir projects/sambody4d_clip_xxx --output-project projects/sb4d_main [--track N] [--video clip.mp4] [--fps F] [--overwrite] [--json]
+```
+
+**Google GNM Head facial tracking** (Apache 2.0, slim LiteRT + JAX, OpenXR 68 → ARKit 52 with real `tongueOut`, full Live Link CSV rotations; ~11 GiB host RAM budget; also selectable in Main GUI `Track Face > Face Engine`):
+```bash
+./rgbmocap-cli.sh gnm-head --status
+./rgbmocap-cli.sh gnm-head --video /path/to/clip.mp4 --mode fast --landmark-preset edge_xxs --accelerator cpu \
+  --export-livelink-csv /content/out/face.csv --export-openxr-json /content/out/openxr.json --export-blend /content/out/head.blend
+./rgbmocap-cli.sh gnm-head --project projects/demo --person 1 --mode fit --fit-steps 400 --accelerator gpu
 ```
 
 ### D. Unified Upstream CLI Passthrough (`./rgbmocap-cli.sh`)
