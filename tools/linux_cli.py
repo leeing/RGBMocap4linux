@@ -629,6 +629,7 @@ def cmd_doctor(args: argparse.Namespace) -> int:
         "prompthmr_camera": ROOT / ".setup/prompthmr-camera-runtime.json",
         "mamma": ROOT / ".setup/mamma-runtime.json",
         "sambody4d": ROOT / ".setup/sambody4d-runtime.json",
+        "gnm": ROOT / ".setup/gnm-runtime.json",
     }
     setup_report["optional_runtimes"] = {
         name: (p.is_file() or (name == "camera_alignment" and (ROOT / ".setup/pear-alignment.json").is_file()))
@@ -642,6 +643,13 @@ def cmd_doctor(args: argparse.Namespace) -> int:
         report["sambody4d"] = sambody4d_status(ROOT)
     except Exception as exc:
         report["sambody4d"] = {"installed": False, "error": str(exc)}
+
+    try:
+        from mocap.gnm_runtime import status as gnm_status
+
+        report["gnm"] = gnm_status(ROOT)
+    except Exception as exc:
+        report["gnm"] = {"installed": False, "error": str(exc)}
 
     # 9. Model weights readiness summary
     models_summary: dict = {}
@@ -817,6 +825,19 @@ def cmd_doctor(args: argparse.Namespace) -> int:
         if ck.get("gated_missing"):
             extra = f" | gated missing: {', '.join(ck['gated_missing'])}"
         print(f"{sb_lbl} {'sambody4d':<11} : runtime {rt_desc}; public {pub_r}/{pub_t}, gated {gat_r}/{gat_t}{extra}")
+
+    gnm = report.get("gnm")
+    if isinstance(gnm, dict):
+        ck = gnm.get("checkpoints") or {}
+        req_r = len(ck.get("required_ready_keys", []))
+        req_t = req_r + len(ck.get("required_missing", []))
+        opt_r = len(ck.get("optional_ready", []))
+        opt_t = opt_r + len(ck.get("optional_missing", []))
+        gnm_lbl = "[OK]  " if (gnm.get("installed") and ck.get("required_ready")) else ("[INFO]" if gnm.get("installed") else "[WARN]")
+        jax_tag = f" (JAX: {gnm['jax_backend']})" if gnm.get("jax_backend") else ""
+        rt_desc = f"installed{jax_tag}" if gnm.get("installed") else "not installed"
+        extra = f" | missing: {', '.join(ck['required_missing'])}" if ck.get("required_missing") else ""
+        print(f"{gnm_lbl} {'gnm':<11} : runtime {rt_desc}; required {req_r}/{req_t}, optional {opt_r}/{opt_t}{extra}")
 
     print("\n--- Summary ---")
     if overall_ok:
@@ -1602,6 +1623,76 @@ def cmd_sambody4d(args: argparse.Namespace) -> int:
             print("\n=== SAM-Body4D Converted to RGB MoCap Project ===")
             print(f"  Source Dir     : {summary['output_dir']}")
             print(f"  Output Project : {to_project}")
+    return 0
+
+
+def cmd_gnm_head(args: argparse.Namespace) -> int:
+    from mocap.gnm_runtime import status as gnm_status
+
+    if getattr(args, "status", False):
+        st = gnm_status(root=ROOT, ckpt_root=getattr(args, "ckpt_root", None))
+        if getattr(args, "json", False):
+            print(json.dumps(st, indent=2, ensure_ascii=False))
+        else:
+            ck = st.get("checkpoints") or {}
+            req_r = len(ck.get("required_ready_keys", []))
+            req_t = req_r + len(ck.get("required_missing", []))
+            opt_r = len(ck.get("optional_ready", []))
+            opt_t = opt_r + len(ck.get("optional_missing", []))
+            print("\n=== Google GNM Head Status ===")
+            print(f"  Installed      : {'yes' if st.get('installed') else 'no'}")
+            print(f"  Python         : {st.get('python')}")
+            print(f"  Engine         : {st.get('engine')}")
+            print(f"  JAX Backend    : {st.get('jax_backend') or 'n/a'}")
+            print(f"  Checkpoints    : required {req_r}/{req_t}, optional {opt_r}/{opt_t} ({ck.get('ckpt_root')})")
+            if ck.get("required_missing"):
+                print(f"  Missing Req    : {', '.join(ck['required_missing'])}")
+            if st.get("error"):
+                print(f"  Note           : {st['error']}")
+        return 0 if (st.get("installed") and (st.get("checkpoints") or {}).get("required_ready")) else 1
+
+    if not getattr(args, "video", None) and not getattr(args, "project", None):
+        print("Error: Provide --status, --video <FILE>, or --project <DIR>.", file=sys.stderr)
+        return 2
+
+    from mocap.gnm_face_pipeline import run_gnm_head
+
+    summary = run_gnm_head(
+        getattr(args, "video", None),
+        project=getattr(args, "project", None),
+        to_project=getattr(args, "to_project", None),
+        persons=getattr(args, "person", None),
+        output_dir=getattr(args, "output_dir", None),
+        mode=args.mode,
+        landmark_preset=args.landmark_preset,
+        accelerator=args.accelerator,
+        fit_steps=args.fit_steps,
+        start=args.start,
+        end=args.end,
+        ckpt_root=getattr(args, "ckpt_root", None),
+        export_livelink_csv=getattr(args, "export_livelink_csv", None),
+        export_openxr_json=getattr(args, "export_openxr_json", None),
+        export_blend=getattr(args, "export_blend", None),
+        overwrite=bool(getattr(args, "overwrite", False)),
+        root=ROOT,
+    )
+    if getattr(args, "json", False):
+        print(json.dumps(summary, indent=2, ensure_ascii=False))
+    else:
+        print("\n=== Google GNM Head Complete ===")
+        print(f"  Output Dir     : {summary['output_dir']}")
+        print(f"  Face Archive   : {summary['gnm_face_npz']}")
+        print(f"  Mode           : {summary['mode']} ({summary['landmark_preset']}, {summary['accelerator']})")
+        print(f"  Frames / FPS   : {summary['frames']} @ {summary['fps']:.2f} fps")
+        if summary.get("livelink_csv"):
+            print(f"  Live Link CSV  : {summary['livelink_csv']}")
+        if summary.get("openxr_json"):
+            print(f"  OpenXR JSON    : {summary['openxr_json']}")
+        if summary.get("blend_path"):
+            print(f"  Blender Scene  : {summary['blend_path']}")
+        if summary.get("bridge"):
+            print(f"  Project Bridge : {summary['bridge']}")
+        print(f"  Elapsed        : {summary['elapsed_sec']}s")
     return 0
 
 
@@ -2411,6 +2502,33 @@ def build_parser() -> argparse.ArgumentParser:
     p_sb.add_argument("--keep", action="store_true", help="With --selftest, keep temporary cache output directory.")
     p_sb.add_argument("--json", action="store_true", help="With --status, --selftest, or --to-project, emit JSON.")
     p_sb.set_defaults(func=cmd_sambody4d)
+
+    # gnm-head
+    p_gnm = sub.add_parser("gnm-head", help="Run Google GNM Head facial tracking or inspect its runtime/checkpoints.")
+    p_gnm.add_argument("--status", action="store_true", help="Show GNM Head runtime and checkpoint readiness and exit.")
+    p_gnm.add_argument("--video", default=None, help="Input video file path.")
+    p_gnm.add_argument("--project", default=None, help="Existing RGB MoCap project directory to read tracks from and bridge into.")
+    p_gnm.add_argument("--to-project", default=None, metavar="DIR", help="Bridge GNM Head output into the target RGB MoCap project directory.")
+    p_gnm.add_argument("--person", type=int, action="append", default=None, help="Optional person ID filter when reading a project (repeatable).")
+    p_gnm.add_argument("--mode", choices=("fast", "fit"), default="fast", help="Inference mode: fast (GMR + OpenXR) or fit (JAX Fit).")
+    p_gnm.add_argument(
+        "--landmark-preset",
+        choices=("edge_xxs", "vit_large"),
+        default="edge_xxs",
+        help="Landmark detector preset: edge_xxs (default) or vit_large (requires optional glr_head_large).",
+    )
+    p_gnm.add_argument("--accelerator", choices=("cpu", "gpu"), default="cpu", help="Accelerator preference (default: cpu).")
+    p_gnm.add_argument("--fit-steps", type=int, default=400, help="Optimization steps for --mode fit (default: 400).")
+    p_gnm.add_argument("--start", type=float, default=0.0, help="Trim start time in seconds (default: 0.0).")
+    p_gnm.add_argument("--end", type=float, default=None, help="Trim end time in seconds (default: end of video).")
+    p_gnm.add_argument("--output-dir", default=None, help="Output directory (default: <project>/gnm_out or projects/gnm_<stem>_<ts>).")
+    p_gnm.add_argument("--ckpt-root", default=None, help="Override GNM Head checkpoint root directory.")
+    p_gnm.add_argument("--export-livelink-csv", default=None, metavar="OUT.csv", help="Export Unreal Live Link CSV with full head/eye rotations.")
+    p_gnm.add_argument("--export-openxr-json", default=None, metavar="OUT.json", help="Export raw OpenXR-68 expression JSON.")
+    p_gnm.add_argument("--export-blend", default=None, metavar="OUT.blend", help="Export animated GNM Head mesh sequence as Blender .blend.")
+    p_gnm.add_argument("--overwrite", action="store_true", help="Overwrite existing gnm_face.npz output.")
+    p_gnm.add_argument("--json", action="store_true", help="Emit JSON summary.")
+    p_gnm.set_defaults(func=cmd_gnm_head)
 
     return parser
 

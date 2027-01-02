@@ -47,6 +47,8 @@ ALGO_RUNTIME_MODULES: dict[str, tuple[str, ...]] = {
     "mamma": ("shared", "mamma"),
     "vidihand2": ("shared", "flow", "vidihand2"),
     "sambody4d": ("sambody4d",),
+    "gnm": ("gnm",),
+    "gnm_head": ("gnm",),
 }
 
 # Algorithm -> weight packs needed (non-overlapping single PAX .tar files)
@@ -70,6 +72,8 @@ ALGO_WEIGHT_PACKS: dict[str, tuple[str, ...]] = {
     "mamma": ("mamma",),
     "vidihand2": ("vidihand2",),
     "sambody4d": ("sambody4d",),
+    "gnm": ("gnm",),
+    "gnm_head": ("gnm",),
 }
 
 # Weight pack -> mocap.models keys (resolved dynamically via mocap.models.BY_KEY)
@@ -154,6 +158,17 @@ SAMBODY4D_OCCLUSION_REL = (
     "depth_anything_v2_vitl.pth",
     "diffusion-vas-amodal-segmentation",
     "diffusion-vas-content-completion",
+)
+
+# Google GNM Head relative paths under <models>/gnm/ (kept outside WEIGHT_PACK_KEYS)
+GNM_CORE_REL = (
+    "v4_0/gnm_head.npz",
+    "glr_head_small",
+    "gmr_head",
+    "openxr_mapper",
+)
+GNM_OPTIONAL_REL = (
+    "glr_head_large",
 )
 
 
@@ -275,6 +290,9 @@ def module_hash(module: str) -> str:
     elif module == "sambody4d":
         parts.append(_file_bytes(ROOT / "tools/setup_sambody4d.py"))
         parts.append(_file_bytes(ROOT / "mocap/sambody4d_runtime.py"))
+    elif module == "gnm":
+        parts.append(_file_bytes(ROOT / "tools/setup_gnm.py"))
+        parts.append(_file_bytes(ROOT / "mocap/gnm_runtime.py"))
     else:
         raise ValueError(f"Unknown runtime module: {module}")
     return _sha256_bytes(parts)[:8]
@@ -319,6 +337,8 @@ def module_paths(module: str) -> list[str]:
         cands = [".setup/vidihand2-source"]
     elif module == "sambody4d":
         cands = ["runtime_sambody4d", "third_party/sam-body4d", ".setup/sambody4d", ".setup/sambody4d-runtime.json"]
+    elif module == "gnm":
+        cands = ["runtime_gnm", "third_party/google-gnm", ".setup/gnm-runtime.json"]
     elif module == "blender":
         cands = ["runtime_character"]
     else:
@@ -354,6 +374,8 @@ def module_present_locally(module: str) -> bool:
         return src_root.is_dir() and any(p.is_dir() for p in src_root.iterdir())
     if module == "sambody4d":
         return (ROOT / "runtime_sambody4d/bin/python").exists() and (ROOT / "third_party/sam-body4d").is_dir()
+    if module == "gnm":
+        return (ROOT / "runtime_gnm/bin/python").exists() and (ROOT / "third_party/google-gnm").is_dir()
     if module == "blender":
         return (ROOT / "runtime_character/blender").is_file()
     return False
@@ -519,6 +541,20 @@ def _weight_pack_rel_paths(pack: str, models_dir: Path, *, include_occlusion: bo
                 missing.append(f"sambody4d/{rel}")
         return existing, missing
 
+    if pack == "gnm":
+        gnm_root = models_dir / "gnm"
+        for rel in GNM_CORE_REL:
+            full = gnm_root / rel
+            if full.exists():
+                existing.append(f"gnm/{rel}")
+            else:
+                missing.append(f"gnm/{rel}")
+        for rel in GNM_OPTIONAL_REL:
+            full = gnm_root / rel
+            if full.exists():
+                existing.append(f"gnm/{rel}")
+        return existing, missing
+
     os.environ["RGB_MOCAP_DATA"] = str(models_dir.parent)
     from mocap.models import BY_KEY
 
@@ -645,6 +681,8 @@ def _repair_module_venvs(module: str) -> None:
         repair_venv_symlinks(ROOT / "runtime_exmr")
     elif module == "sambody4d":
         repair_venv_symlinks(ROOT / "runtime_sambody4d")
+    elif module == "gnm":
+        repair_venv_symlinks(ROOT / "runtime_gnm")
     elif module in ("gemx", "prompthmr", "mamma"):
         parent = ROOT / f"runtime_{module}"
         if not parent.is_dir():
@@ -733,7 +771,7 @@ def _repair_local_receipts(
             with_hamer=with_hamer,
             with_vggt_commercial=with_vggt_commercial,
         )
-        if p != "sambody4d"
+        if p not in ("sambody4d", "gnm")
     ]
     keys: list[str] = []
     for p in packs:
@@ -884,8 +922,8 @@ def build_parser() -> argparse.ArgumentParser:
             default=None,
             help=(
                 "Algorithm(s): flow, flow_soma (soma_x), exmr, gvhmr, gvhmr-core, sam31, "
-                "mose3, gemx, prompthmr (phmr), mamma, vidihand2, sambody4d, gui, all "
-                "(comma-separated or repeatable)."
+                "mose3, gemx, prompthmr (phmr), mamma, vidihand2, sambody4d, gnm (gnm_head), "
+                "gui, all (comma-separated or repeatable)."
             ),
         )
         sp.add_argument("--drive-root", required=True, help="Google Drive root folder (e.g. /content/drive/MyDrive/RGBMocap).")

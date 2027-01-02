@@ -392,6 +392,105 @@ class TestLinuxCliAndScripts(unittest.TestCase):
         self.assertIn("gpu_rendering", rg)
         self.assertFalse(rg["gpu_rendering"].get("available", True))
 
+    def test_gnm_colab_sync_and_cli_subparser(self) -> None:
+        self.assertNotIn("gnm", colab_sync.WEIGHT_PACK_KEYS)
+        self.assertEqual(colab_sync.parse_algos(["gnm,gnm_head"]), ["gnm", "gnm_head"])
+        self.assertEqual(colab_sync.needed_runtime_modules(["gnm"]), ["gnm"])
+        self.assertEqual(colab_sync.needed_weight_packs(["gnm"]), ["gnm"])
+
+        h = colab_sync.module_hash("gnm")
+        self.assertEqual(len(h), 8)
+        self.assertEqual(h, colab_sync.module_hash("gnm"))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            fake_root = Path(tmp)
+            py = fake_root / "runtime_gnm/bin/python"
+            py.parent.mkdir(parents=True)
+            py.write_text("#!/usr/bin/env bash\n", encoding="utf-8")
+            (fake_root / "third_party/google-gnm").mkdir(parents=True)
+            (fake_root / ".setup").mkdir(parents=True)
+            (fake_root / ".setup/gnm-runtime.json").write_text("{}\n", encoding="utf-8")
+            with mock.patch.object(colab_sync, "ROOT", fake_root):
+                self.assertTrue(colab_sync.module_present_locally("gnm"))
+                self.assertEqual(
+                    colab_sync.module_paths("gnm"),
+                    ["runtime_gnm", "third_party/google-gnm", ".setup/gnm-runtime.json"],
+                )
+                repaired: list[Path] = []
+                with mock.patch.object(colab_sync, "repair_venv_symlinks", side_effect=repaired.append):
+                    colab_sync._repair_module_venvs("gnm")
+                self.assertEqual(repaired, [fake_root / "runtime_gnm"])
+
+            models_dir = fake_root / "models"
+            (models_dir / "gnm/v4_0").mkdir(parents=True)
+            (models_dir / "gnm/v4_0/gnm_head.npz").write_bytes(b"head")
+            (models_dir / "gnm/glr_head_small").mkdir(parents=True)
+            (models_dir / "gnm/gmr_head").mkdir(parents=True)
+            (models_dir / "gnm/openxr_mapper").mkdir(parents=True)
+            rels, missing = colab_sync._weight_pack_rel_paths("gnm", models_dir)
+            self.assertEqual(
+                rels,
+                ["gnm/v4_0/gnm_head.npz", "gnm/glr_head_small", "gnm/gmr_head", "gnm/openxr_mapper"],
+            )
+            self.assertEqual(missing, [])
+
+            buf = io.StringIO()
+            with mock.patch("sys.stdout", buf):
+                rc = colab_sync.main(["plan", "--algo", "gnm", "--drive-root", tmp, "--json"])
+            self.assertEqual(rc, 0)
+            payload = json.loads(buf.getvalue())
+            self.assertEqual([r["module"] for r in payload["runtime_modules"]], ["gnm"])
+            self.assertEqual([w["pack"] for w in payload["weight_packs"]], ["gnm"])
+
+        parser = linux_cli.build_parser()
+        args = parser.parse_args(
+            [
+                "gnm-head",
+                "--video",
+                "/tmp/face.mp4",
+                "--to-project",
+                "/tmp/proj",
+                "--person",
+                "1",
+                "--person",
+                "2",
+                "--mode",
+                "fit",
+                "--landmark-preset",
+                "vit_large",
+                "--accelerator",
+                "gpu",
+                "--fit-steps",
+                "250",
+                "--start",
+                "1.5",
+                "--end",
+                "4.0",
+                "--output-dir",
+                "/tmp/gnm_out",
+                "--ckpt-root",
+                "/tmp/gnm_ckpts",
+                "--export-livelink-csv",
+                "/tmp/face.csv",
+                "--export-openxr-json",
+                "/tmp/openxr.json",
+                "--export-blend",
+                "/tmp/head.blend",
+                "--overwrite",
+                "--json",
+            ]
+        )
+        self.assertEqual(args.command, "gnm-head")
+        self.assertEqual(args.person, [1, 2])
+        self.assertEqual(args.mode, "fit")
+        self.assertEqual(args.landmark_preset, "vit_large")
+        self.assertEqual(args.accelerator, "gpu")
+        self.assertEqual(args.fit_steps, 250)
+        self.assertEqual(args.start, 1.5)
+        self.assertEqual(args.end, 4.0)
+        self.assertTrue(args.overwrite)
+        self.assertTrue(args.json)
+
 
 if __name__ == "__main__":
     unittest.main()

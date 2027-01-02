@@ -29,8 +29,8 @@ Usage: bash colab_deploy.sh [OPTIONS]
 Options:
   --algo ALGO            Algorithm(s) to deploy: flow, flow_soma (soma_x), exmr, gvhmr,
                          gvhmr-core, sam31, mose3, gemx, prompthmr (phmr), mamma,
-                         vidihand2, sambody4d, all (repeatable or comma-separated;
-                         default: flow)
+                         vidihand2, sambody4d, gnm (gnm_head), all (repeatable or
+                         comma-separated; default: flow)
   --repo URL             GitHub repository URL to clone/update (optional if already inside repo)
   --branch NAME          Git branch to checkout/pull (default: linux-port)
   --work-dir PATH        Local SSD repo checkout path (default: current repo or /content/RGBMocap4linux)
@@ -63,8 +63,9 @@ Examples:
   bash colab_deploy.sh --algo mamma --drive-root /content/drive/MyDrive/RGBMocap
   bash colab_deploy.sh --algo vidihand2 --drive-root /content/drive/MyDrive/RGBMocap
 
-  # Deploy only SAM-Body4D (fully isolated, skips all 6 core runtimes):
+  # Deploy only SAM-Body4D or GNM Head (fully isolated, skips all 6 core runtimes):
   bash colab_deploy.sh --algo sambody4d --drive-root /content/drive/MyDrive/RGBMocap
+  bash colab_deploy.sh --algo gnm --drive-root /content/drive/MyDrive/RGBMocap
 EOF
 }
 
@@ -177,6 +178,7 @@ NEED_PROMPTHMR=0
 NEED_MAMMA=0
 NEED_VIDIHAND2=0
 NEED_SAMBODY4D=0
+NEED_GNM=0
 
 add_core_algo() {
   local name="$1"
@@ -195,6 +197,7 @@ for tok in "${TOKENS[@]}"; do
   tok="$(echo "$tok" | tr '[:upper:]' '[:lower:]' | xargs)"
   case "$tok" in
     sambody4d) NEED_SAMBODY4D=1 ;;
+    gnm|gnm_head) NEED_GNM=1 ;;
     sam31) NEED_SAM31=1; add_core_algo "sam31" ;;
     flow_soma|soma_x) add_core_algo "flow" ;;
     mose3) NEED_MOSE3=1; add_core_algo "exmr" ;;
@@ -280,6 +283,13 @@ if (( NEED_SAMBODY4D == 1 )); then
   if [[ ! -x "$WORK_DIR/runtime_sambody4d/bin/python" ]]; then
     echo "[colab_deploy] Setting up isolated SAM-Body4D runtime (--skip-checkpoints; weights synced separately)..."
     ./setup_sambody4d.sh --skip-checkpoints
+  fi
+fi
+
+if (( NEED_GNM == 1 )); then
+  if [[ ! -x "$WORK_DIR/runtime_gnm/bin/python" ]]; then
+    echo "[colab_deploy] Setting up isolated GNM Head runtime (--skip-checkpoints; weights synced separately)..."
+    ./setup_gnm.sh --skip-checkpoints --yes
   fi
 fi
 

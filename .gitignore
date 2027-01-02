@@ -122,6 +122,10 @@ third_party/**/.git/
 /runtime_sambody4d/
 /third_party/sam-body4d/
 
+# Optional Google GNM Head isolated runtime and upstream checkout
+/runtime_gnm/
+/third_party/google-gnm/
+
 # Fork / Colab / Linux local artifacts, archives, Gradio & OS/editor junk
 *.zst
 *.ply
